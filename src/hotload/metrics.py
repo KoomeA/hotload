@@ -44,3 +44,38 @@ async def render(redis: Redis) -> str:
         for field_name in sorted(data):
             lines.append(f"{field_name} {float(data[field_name]):.15g}")
     return "\n".join(lines) + "\n"
+
+
+# --- live gauges, computed when /metrics is scraped (always current; nothing to keep in step)
+
+ARQ_IN_PROGRESS = "arq:in-progress:"
+_SCAN_CAP = 10_000  # a queue longer than this is reported as at least this long: the alert has long fired by then
+
+
+async def queue_lines(redis: Redis, queues: Mapping[str, str], now: float) -> list[str]:
+    """Jobs waiting in each arq queue and how long the oldest has waited. arq keeps a running job in its queue's sorted set
+    until it finishes, so jobs with an in-progress marker are counted as running, not waiting. Deferred jobs (retries,
+    webhook backoff) are not due yet and are not counted."""
+    lines: list[str] = []
+    running = 0
+    now_ms = now * 1000
+    for key, label in queues.items():
+        due = await redis.zrangebyscore(key, "-inf", now_ms, start=0, num=_SCAN_CAP, withscores=True)
+        flags = []
+        if due:
+            async with redis.pipeline(transaction=False) as pipe:
+                for job_id, _ in due:
+                    pipe.exists(ARQ_IN_PROGRESS + job_id)
+                flags = await pipe.execute()
+        waiting = [score for (_, score), busy in zip(due, flags, strict=True) if not busy]
+        running += len(due) - len(waiting)
+        oldest = max(0.0, (now_ms - min(waiting)) / 1000) if waiting else 0.0
+        lines.append(f'{_field("hotload_queue_depth", {"queue": label})} {len(waiting)}')
+        lines.append(f'{_field("hotload_queue_oldest_seconds", {"queue": label})} {oldest:.15g}')
+    lines.append(f"hotload_jobs_running {running}")
+    return lines
+
+
+def gauge_lines(values: Mapping[tuple[str, tuple[tuple[str, str], ...]], float]) -> list[str]:
+    """Render {(name, ((label, value), ...)): number} as Prometheus lines."""
+    return [f"{_field(name, dict(labels))} {float(v):.15g}" for (name, labels), v in sorted(values.items())]

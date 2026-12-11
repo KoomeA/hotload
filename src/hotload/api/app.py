@@ -1,7 +1,9 @@
 import asyncio
 import ipaddress
 import json
+import logging
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,6 +12,7 @@ from typing import Literal
 import httpx
 from arq import create_pool
 from arq.connections import RedisSettings
+from arq.constants import default_queue_name as ARQ_DEFAULT_QUEUE
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
@@ -34,6 +37,7 @@ from .. import (
     mail,
     metrics,
     ratelimit,
+    scheduler,
     security,
     storage,
     thumbs,
@@ -54,6 +58,7 @@ from .discord import add_discord_routes
 from .keys import add_key_routes, record_usage
 from .schedules import add_schedule_routes
 
+logger = logging.getLogger("hotload.api")
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
@@ -181,6 +186,23 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
             return JSONResponse({"detail": "Cross-site request blocked"}, status_code=403)
         return await call_next(request)
 
+    @app.middleware("http")  # registered last, so it runs outermost and also counts the 403s above
+    async def count_responses(request: Request, call_next):
+        # Status class only (no path label): bounded cardinality whatever URLs clients send. Feeds the 5xx-rate alert.
+        try:
+            response = await call_next(request)
+        except Exception:
+            await _count_response("5xx")
+            raise
+        await _count_response(f"{response.status_code // 100}xx")
+        return response
+
+    async def _count_response(status_class: str) -> None:
+        try:
+            await metrics.inc(app.state.redis, "hotload_http_responses_total", **{"class": status_class})
+        except Exception:  # noqa: BLE001 - counting must never turn a response into an error (e.g. Redis briefly down)
+            pass
+
     def client_ip(request: Request) -> str:
         """The caller's address. Behind a reverse proxy it is the Nth entry from the RIGHT of X-Forwarded-For, where N is
         the number of proxies you run (HOTLOAD_TRUSTED_PROXY_HOPS): proxies append the real peer on the right, so the
@@ -268,7 +290,24 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
             raise HTTPException(404, "Not found")  # hosted mode: metrics stay off until a token is configured
         if settings.metrics_token and not auth.safe_equal(request.headers.get("authorization"), f"Bearer {settings.metrics_token}"):
             raise HTTPException(401, "Unauthorized")
-        return await metrics.render(app.state.redis)
+        return await metrics.render(app.state.redis) + "\n".join(await live_metrics()) + "\n"
+
+    async def live_metrics() -> list[str]:
+        """Gauges computed now, not stored: queue backlog (for alerts and autoscaling) and what needs a person.
+        Every API replica reports the same values, so alert and scale on max() across replicas, never sum().
+        The exception is hotload_db_up: it is this replica's own connection, so alert on min()."""
+        redis = app.state.redis
+        now = time.time()
+        lines = await metrics.queue_lines(redis, {ARQ_DEFAULT_QUEUE: "default", tiers.PRIORITY_QUEUE: "priority"}, now)
+        lines.append(f"hotload_scheduled_running {await redis.zcount(scheduler.RUNNING, now, '+inf')}")
+        try:
+            # Bounded: a hanging database must show up as hotload_db_up 0, not as a scrape that times out.
+            lines += metrics.gauge_lines(await asyncio.wait_for(app.state.db.attention_counts(now), 5))
+            lines.append("hotload_db_up 1")
+        except Exception:  # noqa: BLE001 - a database outage must not hide the queue metrics; it is itself the alert
+            logger.exception("metrics: database query failed")
+            lines.append("hotload_db_up 0")
+        return lines
 
     @app.get("/api/v1/presets")
     async def presets():
