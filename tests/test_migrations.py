@@ -38,3 +38,24 @@ async def test_m2_database_is_adopted_and_keeps_its_data(tmp_path):
     cols = {r[1] for r in sqlite3.connect(path).execute("pragma table_info(users)")}
     assert "tier_expires" in cols
     await db.dispose()
+
+
+async def test_processes_that_start_together_on_sqlite_do_not_race(tmp_path):
+    """Self-hosting default: `docker compose up` starts the API and the worker at once on a new SQLite file, and both
+    migrate. Without a lock, one crashes with "table alembic_version already exists" (found by the load test).
+    Separate processes, as in production: Alembic keeps global state, so threads would not be a fair test."""
+    import asyncio
+    import sys
+
+    code = ("import asyncio, sys; from pathlib import Path; from hotload.config import Settings; from hotload.db import Database\n"
+            "async def main():\n"
+            "    db = Database(Settings(data_dir=Path(sys.argv[1]))); await db.migrate(); await db.dispose()\n"
+            "asyncio.run(main())")
+    for attempt in range(3):  # a race: several rounds, each on a fresh database
+        data = tmp_path / f"round{attempt}"
+        data.mkdir()
+        procs = [await asyncio.create_subprocess_exec(sys.executable, "-c", code, str(data), stdout=asyncio.subprocess.PIPE,
+                                                      stderr=asyncio.subprocess.PIPE) for _ in range(5)]
+        outputs = await asyncio.gather(*(p.communicate() for p in procs))
+        failed = [err.decode()[-300:] for p, (_, err) in zip(procs, outputs, strict=True) if p.returncode != 0]
+        assert failed == [], failed
