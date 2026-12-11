@@ -12,7 +12,7 @@ from pathlib import Path
 import yt_dlp
 from yt_dlp.utils import YoutubeDLError, download_range_func
 
-from . import netguard, security
+from . import ffguard, netguard, security
 from .config import Settings
 
 # Messages that suggest the origin throttled/blocked this egress IP, so retrying via another proxy may help.
@@ -415,7 +415,7 @@ def download(url: str, settings: Settings, workdir: Path, preset: Preset, proxy:
     workdir.mkdir(parents=True, exist_ok=True)
     opts = build_download_opts(settings, workdir, preset, proxy=proxy, cookiefile=cookiefile, **kwargs)
     try:
-        with SafeYoutubeDL(opts, settings) as ydl:
+        with ffguard.limit(settings.postprocess_timeout_seconds), SafeYoutubeDL(opts, settings) as ydl:
             info = ydl.extract_info(url, download=True)
     except YoutubeDLError as exc:
         raise _wrap(exc) from exc

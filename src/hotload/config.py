@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     trust_proxy_headers: bool = False  # honour X-Forwarded-For (set behind a reverse proxy)
     trusted_proxy_hops: int = 1  # reverse proxies in front of the app; the client IP is the Nth entry from the RIGHT
     ffmpeg_location: str | None = None
+    # Wall-clock budget for a job's post-processing: all its FFmpeg/ffprobe runs (merge, audio extraction, subtitles,
+    # SponsorBlock cuts) together. Generous: a 6 h source still extracts in minutes. Keep it below the worker's 5400 s job
+    # timeout, which cannot stop a running FFmpeg. 0 = no cap.
+    postprocess_timeout_seconds: int = 1800
 
     @field_validator("discord_public_key")
     @classmethod
