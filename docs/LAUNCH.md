@@ -74,6 +74,7 @@ Things that **only you / a staging environment can verify**. I could not do them
 - [ ] Paystack **test mode** end to end (checkout, webhook, verify, return page). API details were cross-checked from third-party guides only.
 - [ ] BTCPay staging store: invoice, testnet payment, `InvoiceSettled` grants the plan; a late/underpaid/expired invoice behaves as documented.
 - [ ] OAuth (GitHub/Google) live; Telegram webhook registered and a test chat; Discord endpoint saved in the portal, commands registered and each run once; S3/R2 upload, signed URL, ZIP stream, cleanup.
+- [ ] **Load test on staging** (`loadtest/README.md`, "Against staging"): PostgreSQL, S3, your real job length; size workers with the formula in docs/LOADTEST.md.
 - [ ] Schedule a real recording of a real channel that goes live (docs/SCHEDULING.md) and set `HOTLOAD_MAX_SCHEDULED_RUNNING` below your worker slots.
 - [ ] Confirm YouTube and the other top sites work from your production egress IPs (datacentre IPs get blocked); budget proxies.
 
@@ -107,5 +108,5 @@ Then: `python -m hotload.preflight` must report **0 failures**, and every warnin
 ## 5. Known limitations (honest list)
 FFmpeg-based trimming/live recording depend on the network egress filter; upstream proxies resolve names themselves;
 sessions are cookie-based (no device list UI, but `POST /api/v1/auth/logout-all` revokes all); quota windows are fixed 12 h;
-no email; no automatic refunds; no per-job disk quota; no seccomp profile; performance and load have **not** been
-tested beyond functional runs (no load test was done).
+no email; no automatic refunds; no per-job disk quota; no seccomp profile; load has been tested only
+locally (docs/LOADTEST.md: throughput scales with job slots); a staging load test with PostgreSQL, S3 and real sites remains.

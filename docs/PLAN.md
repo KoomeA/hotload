@@ -47,8 +47,10 @@ Code layout (`src/hotload`):
   shared by all its runs): the child is killed and the job fails cleanly, instead of outliving the job timeout in its thread.
 - [x] Alert rules as code (`deploy/monitoring/`, 15 rules, unit-tested with promtool in CI) and the metrics they need:
   queue depth and wait, running jobs, held/disputed payments, open reports by kind, database health, responses by status class.
+- [x] First load test (docs/LOADTEST.md, harness in `loadtest/`): throughput scales with job slots, the API stays fast with
+  saturated workers. It found and fixed two bugs: a SQLite migration race on first start, and a blocklist-cache stampede.
 - [ ] Still open: a custom seccomp profile (needs a Docker daemon to test), canary run from the deployed environment in CI,
-  S3-shared proxy health, a load test.
+  S3-shared proxy health, a load test on staging (PostgreSQL, S3, real sites, signed-in users, a soak run).
 
 ### M2: Product (weeks 3-6) - implemented
 - [x] SvelteKit PWA (static build served by the API): share target, installable, 6 languages, dark mode, a11y basics.
@@ -90,4 +92,4 @@ Code layout (`src/hotload`):
 - [x] `python -m hotload.preflight` checks a deployment's configuration; drafts of Terms/Privacy/DMCA/Refund in docs/legal.
 - [x] Checklist run (2026-10-31): PostgreSQL migrations/suite/restore drill and the egress proxy's deny rules were run for real; four bugs found and fixed (docs/LAUNCH.md 2a).
 - [ ] Gates only you can pass: legal review, payment-processor decisions, staging with the full hardened Compose overlay (only its egress proxy has been run),
-  real Paystack/BTCPay/S3/OAuth/Telegram/SMTP runs, load testing (none done).
+  real Paystack/BTCPay/S3/OAuth/Telegram/SMTP runs, load testing on staging (a local run is done: docs/LOADTEST.md).
