@@ -99,7 +99,7 @@ HOTLOAD_SMTP_HOST=smtp.example  HOTLOAD_SMTP_USER=...  HOTLOAD_SMTP_PASSWORD=...
 Then: `python -m hotload.preflight` must report **0 failures**, and every warning should be one you have chosen to accept.
 
 ## 4. Operating it
-- Alerts: canary down for a top site; queue depth; `payment HELD` and `payment amount mismatch` (ERROR logs); `report received kind=csam` (ERROR); webhook failure rate; 5xx rate; disk usage on `/data`.
+- Alerts: load `deploy/monitoring/alerts.yml` into Prometheus and scrape `/metrics` with `HOTLOAD_METRICS_TOKEN` (example in `deploy/monitoring/prometheus.yml`). Paging alerts: API or database down, 5xx rate, priority queue backlog, workers not working, a disputed payment, an open CSAM report, disk filling. The rules are unit-tested, but they have not run against a live deployment. A few alerts stay log-based (`payment amount mismatch`, `dispute RESOLVED`): see `deploy/monitoring/README.md`.
 - Weekly: review held payments and open reports; rotate nothing automatically (there is no key rotation tooling except `HOTLOAD_COOKIE_KEY` lists).
 - Rollback: redeploy the previous image tag; migrations are additive.
 - Admin: `python -m hotload.admin grant <email>` (server only); the admin console is `/admin/`.

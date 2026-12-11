@@ -1,0 +1,141 @@
+# Prometheus alerting rules for Hotload. Tested with `promtool test rules alerts.test.yml` (CI runs it).
+#
+# Scrape every API replica's /metrics (see prometheus.yml). Counters and gauges live in Redis or the database and every
+# replica reports the same values, so these rules aggregate with max() across replicas, never sum(). The exception is
+# hotload_db_up, which is each replica's own database connection.
+# Severity: "page" = a person must act now (legal or money at stake, or the service is down); "ticket" = this working day.
+groups:
+  - name: hotload-service
+    rules:
+      - alert: HotloadApiDown
+        expr: up{job="hotload-api"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "API replica {{ $labels.instance }} is not answering /metrics"
+          runbook: "docs/LAUNCH.md section 4. Check the container, then /healthz (it pings Redis)."
+
+      - alert: HotloadDatabaseDown
+        expr: min by (instance) (hotload_db_up) == 0  # per replica: one replica with a broken connection still fails requests
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "API replica {{ $labels.instance }} cannot query the database"
+          runbook: "Sign-in, payments and history fail while this lasts. Check the database server and HOTLOAD_DATABASE_URL."
+
+      - alert: HotloadHigh5xxRate
+        expr: |
+          sum(max by (class) (rate(hotload_http_responses_total{class="5xx"}[5m])))
+            / sum(max by (class) (rate(hotload_http_responses_total[5m]))) > 0.05
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of API responses are server errors"
+          runbook: "Search the JSON logs for level ERROR. 503s on /extract mean the metadata pool is saturated (max_concurrent_extractions)."
+
+  - name: hotload-queue
+    rules:
+      - alert: HotloadQueueBacklog
+        expr: max by (queue) (hotload_queue_oldest_seconds{queue="default"}) > 300
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Free-tier jobs wait {{ $value | humanizeDuration }} before a worker picks them up"
+          runbook: "docs/SCALING.md: add workers (each serves 4 jobs at once) or check for stuck ones."
+
+      - alert: HotloadPriorityQueueBacklog
+        expr: max by (queue) (hotload_queue_oldest_seconds{queue="priority"}) > 60
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "Paying customers' jobs wait {{ $value | humanizeDuration }} before a worker picks them up"
+          runbook: "docs/SCALING.md: scale the worker-priority pool. Paid plans promise priority."
+
+      - alert: HotloadWorkersNotWorking
+        expr: max(hotload_queue_depth) > 0 and max(hotload_jobs_running) == 0
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "Jobs are waiting and no worker is running any"
+          runbook: "The workers are down or cannot reach Redis. `docker compose ps`, then the worker logs."
+
+      - alert: HotloadJobFailureRate
+        expr: |
+          sum(max by (state, preset, adult) (rate(hotload_jobs_total{state="error"}[30m])))
+            / sum(max by (state, preset, adult) (rate(hotload_jobs_total[30m]))) > 0.3
+        for: 30m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of downloads fail"
+          runbook: "Some failures are normal (removed media, limits). A rise usually means a site changed or blocked our IPs: check the canary and docs/RELIABILITY.md."
+
+      - alert: HotloadWebhookFailures
+        expr: |
+          sum(max by (result) (rate(hotload_webhooks_total{result="failed"}[1h])))
+            / sum(max by (result) (rate(hotload_webhooks_total[1h]))) > 0.2
+        for: 30m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of API-key webhooks fail after all retries"
+          runbook: "Usually one customer's endpoint is down (worker log: 'webhook delivery failed'). Act if it is many."
+
+  - name: hotload-sites
+    rules:
+      - alert: HotloadCanaryFailing
+        expr: min by (name, site) (hotload_canary_up) == 0
+        for: 45m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Canary {{ $labels.name }} ({{ $labels.site }}) has failed for 45 minutes"
+          runbook: "docs/RELIABILITY.md: a yt-dlp bump (bot PR) or a proxy route usually fixes it. Check from the production egress IP."
+
+      - alert: HotloadCanaryNotRunning
+        expr: time() - max(hotload_canary_last_run_timestamp) > 3600
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "No canary run for over an hour"
+          runbook: "The canary runs inside the workers every 15 minutes: the workers are down or HOTLOAD_CANARY_ENABLED=false."
+
+  - name: hotload-people
+    rules:
+      - alert: HotloadCsamReport
+        expr: max(hotload_reports_open{kind="csam"}) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "An open CSAM report needs action now"
+          runbook: "Admin console /admin/: block the URL and follow the agreed reporting procedure (docs/LAUNCH.md section 2). Never download the reported URL."
+
+      - alert: HotloadReportsWaiting
+        expr: max(hotload_reports_oldest_open_seconds{kind!="csam"}) > 86400
+        labels: { severity: ticket }
+        annotations:
+          summary: "Abuse/copyright reports have waited over a day"
+          runbook: "Admin console /admin/. DMCA notices need prompt handling (docs/legal/DMCA.md)."
+
+      - alert: HotloadPaymentHeld
+        expr: max(hotload_payments_attention{status="held"}) > 0
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value }} payment(s) received but not granted"
+          runbook: "docs/PAYMENTS.md section 5: refund or credit each one from the admin console."
+
+      - alert: HotloadPaymentDisputed
+        expr: max(hotload_payments_attention{status="disputed"}) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $value }} payment(s) disputed by the customer's bank"
+          runbook: "docs/PAYMENTS.md section 5. Processors set a deadline for evidence: answer it in their dashboard."
+
+  - name: hotload-host
+    rules:
+      # Needs node_exporter on the host. Set the mountpoint to the volume behind /data (or the scratch volume with S3).
+      - alert: HotloadDiskFilling
+        expr: |
+          node_filesystem_avail_bytes{mountpoint="/data", fstype!~"tmpfs|overlay"}
+            / node_filesystem_size_bytes{mountpoint="/data", fstype!~"tmpfs|overlay"} < 0.15
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "Less than 15% space left on {{ $labels.mountpoint }}"
+          runbook: "Downloads fail when it fills. Files expire after HOTLOAD_FILE_TTL_SECONDS; check the cleanup cron in the worker logs."

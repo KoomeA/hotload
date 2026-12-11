@@ -32,3 +32,19 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - run: node --test extension/lib.test.mjs
+  alerts:
+    runs-on: ubuntu-latest
+    env:
+      PROM: "3.8.1"
+      PROM_SHA256: a09972ced892cd298e353eb9559f1a90f499da3fb4ff0845be352fc138780ee7
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install promtool (pinned, checksum verified)
+        run: |
+          curl -sSfL -o prom.tgz "https://github.com/prometheus/prometheus/releases/download/v${PROM}/prometheus-${PROM}.linux-amd64.tar.gz"
+          echo "${PROM_SHA256}  prom.tgz" | sha256sum -c -
+          tar xzf prom.tgz --strip-components=1 "prometheus-${PROM}.linux-amd64/promtool"
+      - run: ./promtool check rules deploy/monitoring/alerts.yml
+      - run: ./promtool check config --syntax-only deploy/monitoring/prometheus.yml
+      - run: ../../promtool test rules alerts.test.yml
+        working-directory: deploy/monitoring
