@@ -107,6 +107,6 @@ Then: `python -m hotload.preflight` must report **0 failures**, and every warnin
 
 ## 5. Known limitations (honest list)
 FFmpeg-based trimming/live recording depend on the network egress filter; upstream proxies resolve names themselves;
-sessions are cookie-based (no device list UI, but `POST /api/v1/auth/logout-all` revokes all); quota windows are fixed 12 h;
-no email; no automatic refunds; no per-job disk quota; no seccomp profile; load has been tested only
+quota windows are fixed 12 h; email (verification, reset, receipts) needs SMTP and is untested against a real provider;
+no automatic refunds; no per-job disk quota; no seccomp profile; load has been tested only
 locally (docs/LOADTEST.md: throughput scales with job slots); a staging load test with PostgreSQL, S3 and real sites remains.

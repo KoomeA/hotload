@@ -4,6 +4,7 @@
   import KeysSection from '#lib/components/KeysSection.svelte';
   import PlansSection from '#lib/components/PlansSection.svelte';
   import RecordingsSection from '#lib/components/RecordingsSection.svelte';
+  import SessionsSection from '#lib/components/SessionsSection.svelte';
   import { ApiError, api } from '#lib/api.js';
   import { t } from '#lib/i18n.svelte.js';
   import { refreshSession, session } from '#lib/session.svelte.js';
@@ -166,6 +167,8 @@
   {#if me}<RecordingsSection {me} />{/if}
 
   <CookiesSection />
+
+  <SessionsSection onsignedout={load} />
 
   <section class="card">
     <h2>{t('history.title')}</h2>

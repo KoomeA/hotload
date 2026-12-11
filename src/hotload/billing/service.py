@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 
@@ -6,6 +7,7 @@ import httpx
 from ..config import Settings
 from ..db import PAYMENT_SETTLED, Database, Payment
 from ..logging_setup import log
+from . import notices
 from .base import Provider, ProviderError, Verified
 from .btcpay import BTCPay
 from .catalog import PLANS, TIER_RANK, price
@@ -31,8 +33,51 @@ def build_providers(settings: Settings, client: httpx.AsyncClient) -> dict[str, 
 
 
 class BillingService:
-    def __init__(self, settings: Settings, db: Database, providers: dict[str, Provider]):
-        self.settings, self.db, self.providers = settings, db, providers
+    def __init__(self, settings: Settings, db: Database, providers: dict[str, Provider], mailer=None):
+        self.settings, self.db, self.providers, self.mailer = settings, db, providers, mailer
+        self._mail_tasks: set[asyncio.Task] = set()
+        self._last_mail: dict[str, asyncio.Task] = {}
+
+    async def _notify(self, payment_id: str, build) -> None:
+        """Email the payment's owner about a change that just happened. The message is written now, from the payment and
+        the account as they are right after the change; only the sending happens in the background, so a slow or broken
+        mail server never delays or fails a webhook or an admin action."""
+        if self.mailer is None or not self.settings.public_url:
+            return
+        try:
+            payment = await self.db.get_payment(payment_id)
+            user = await self.db.user_by_id(payment.user_id) if payment else None
+            if user is None:
+                return  # the account was deleted: nobody to tell
+            account_url = f"{self.settings.public_url.rstrip('/')}/account/"
+            to, (subject, body) = user.email, build(payment, user, account_url, self.settings.receipt_seller)
+        except Exception as exc:  # noqa: BLE001 - the money side already happened; a lost email must not surface as an error
+            log(logger, "payment email failed", logging.WARNING, payment=payment_id, error=type(exc).__name__)
+            return
+        # Emails about one payment go out in the order the changes happened (never a refund notice before its receipt).
+        before = self._last_mail.get(payment_id)
+        task = asyncio.create_task(self._send(payment_id, to, subject, body, before))
+        self._last_mail[payment_id] = task
+        self._mail_tasks.add(task)  # keep a reference until it finishes, or the task can be garbage-collected mid-send
+
+        def done(t: asyncio.Task) -> None:
+            self._mail_tasks.discard(t)
+            if self._last_mail.get(payment_id) is t:
+                del self._last_mail[payment_id]
+        task.add_done_callback(done)
+
+    async def _send(self, payment_id: str, to: str, subject: str, body: str, before: asyncio.Task | None) -> None:
+        if before is not None:
+            await asyncio.wait({before})  # its outcome does not matter, only that it is finished
+        try:
+            await self.mailer.send(to, subject, body)
+        except Exception as exc:  # noqa: BLE001 - see _notify
+            log(logger, "payment email failed", logging.WARNING, payment=payment_id, error=type(exc).__name__)
+
+    async def idle(self, timeout: float = 20) -> None:
+        """Wait for emails still being sent (shutdown, tests)."""
+        if self._mail_tasks:
+            await asyncio.wait(set(self._mail_tasks), timeout=timeout)
 
     async def start_checkout(self, user, effective_tier: str, plan_key: str, provider: str, currency: str,
                              return_base: str) -> tuple[Payment, str]:
@@ -80,9 +125,11 @@ class BillingService:
                 late = payment.status != "pending"
                 log(logger, "payment completed", logging.ERROR if late else logging.INFO, payment=payment.id,
                     provider=payment.provider, plan=payment.plan, paid_after_close=late)
+                await self._notify(payment.id, notices.receipt)
             elif outcome == "held":
                 log(logger, "payment HELD: money received but not granted (higher plan active or account gone): "
                     "refund or credit it", logging.ERROR, payment=payment.id, provider=payment.provider, plan=payment.plan)
+                await self._notify(payment.id, notices.held)
         elif payment.status != "pending":
             return payment  # an already closed payment that is still unpaid stays closed
         elif verified.status in ("failed", "expired"):
@@ -132,6 +179,11 @@ class BillingService:
             level = logging.INFO if action in ("refund", "dispute_won") else logging.ERROR
             log(logger, f"payment {action.upper().replace('_', ' ')}", level, payment=payment_id, actor=actor,
                 status=result["status"], entitlement=result["entitlement"])
+            if action == "dispute_won":
+                # Won: the plan was granted again, or held because a higher plan is active now (same as a late payment).
+                await self._notify(payment_id, notices.restored if result["entitlement"] == "granted" else notices.held)
+            else:
+                await self._notify(payment_id, notices.FOR_REVERSAL[action])
         return result
 
     async def refund(self, payment: Payment, actor: str, note: str, through_provider: bool) -> dict:

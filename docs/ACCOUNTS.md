@@ -2,6 +2,14 @@
 
 ## What exists
 - Email + password accounts (argon2id), GitHub and Google sign-in, signed HttpOnly `SameSite=Lax` session cookie (30 days).
+- Signed-in devices: every sign-in is a row in `user_sessions` and the cookie names its row, so one browser can be signed
+  out on its own (account page, `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/{id}`,
+  `POST /api/v1/me/sessions/end-others`). Signing out deletes the row, so a copied cookie dies with it. Only a browser/OS
+  label (from the User-Agent, which itself is not kept) and the network last seen (/24 for IPv4, /48 for IPv6, not the
+  address) are stored. `last_seen` is written at most every 5 minutes; rows older than the cookie's 30 days, and beyond
+  the 50 most recent per account, are dropped at the next sign-in. API keys cannot read or end sessions.
+- Cookies issued before this release carry no session id. They keep working until they expire (30 days after they were
+  issued) and are not listed; "Sign out all other devices" and "sign out everywhere" end them too.
 - Cross-site request protection: state-changing requests carrying an `Origin` that is not this site (or in
   `HOTLOAD_ALLOWED_ORIGINS`) get 403. Non-browser clients send no `Origin` and are unaffected.
 - Login brute-force limit (10 tries / 15 min per address+email), sign-up limit (5 / hour per address), uniform error for
@@ -35,6 +43,6 @@
 - `HOTLOAD_REQUIRE_VERIFIED_EMAIL=true` stops unconfirmed password accounts from buying plans or creating API keys.
 - **OAuth is tested with the provider calls mocked**, not against live GitHub/Google. Register an OAuth app with callback
   `<PUBLIC_URL>/api/v1/auth/oauth/<provider>/callback` and test the real flow in staging.
-- Quota windows are fixed 12-hour windows, not rolling. Sessions cannot be revoked server-side except by rotating
-  `HOTLOAD_SECRET_KEY` (which signs everyone out).
+- Quota windows are fixed 12-hour windows, not rolling. One user's sessions are revoked from the device list or with
+  `POST /api/v1/auth/logout-all`; rotating `HOTLOAD_SECRET_KEY` signs everyone out.
 - Set `HOTLOAD_SECRET_KEY` and `HOTLOAD_COOKIE_SECURE=true` in production; without a key every restart signs users out.

@@ -71,8 +71,10 @@ Code layout (`src/hotload`):
 - [x] S3/R2 storage backend and priority queues.
 - [ ] Not live-tested: Paystack and BTCPay (tests use faithful fakes), S3 (tests use moto), priority pools under load.
 - [x] Refunds, disputes and chargebacks: audited state machine, admin console, Paystack refund API and signed webhooks (docs/PAYMENTS.md section 5; not run against Paystack).
+- [x] Receipt and payment-change emails to customers (docs/PAYMENTS.md section 5); signed-in device list with per-device
+  sign-out (docs/ACCOUNTS.md).
 - [ ] Still open: adult-friendly card processor module (CCBill/Segpay/Verotel after quotes), partial refunds,
-  receipts/refund emails to customers, tax (VAT) handling. (Queue-depth metrics and autoscaling rules: done, docs/SCALING.md.)
+  tax (VAT) handling. (Queue-depth metrics and autoscaling rules: done, docs/SCALING.md.)
 
 ### M4: Differentiators - implemented (see docs/COOKIES.md, docs/BOTS.md, extension/README.md)
 - [x] SponsorBlock (mark/remove), live-stream recording (FFmpeg-capped, plan-limited), encrypted saved cookies.
