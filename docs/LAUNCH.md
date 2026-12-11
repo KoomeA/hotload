@@ -74,6 +74,7 @@ Things that **only you / a staging environment can verify**. I could not do them
 - [ ] Paystack **test mode** end to end (checkout, webhook, verify, return page). API details were cross-checked from third-party guides only.
 - [ ] BTCPay staging store: invoice, testnet payment, `InvoiceSettled` grants the plan; a late/underpaid/expired invoice behaves as documented.
 - [ ] OAuth (GitHub/Google) live; Telegram webhook registered and a test chat; Discord endpoint saved in the portal, commands registered and each run once; S3/R2 upload, signed URL, ZIP stream, cleanup.
+- [ ] **Load test on staging** (`loadtest/README.md`, "Against staging"): PostgreSQL, S3, your real job length; size workers with the formula in docs/LOADTEST.md.
 - [ ] Schedule a real recording of a real channel that goes live (docs/SCHEDULING.md) and set `HOTLOAD_MAX_SCHEDULED_RUNNING` below your worker slots.
 - [ ] Confirm YouTube and the other top sites work from your production egress IPs (datacentre IPs get blocked); budget proxies.
 
@@ -99,7 +100,7 @@ HOTLOAD_SMTP_HOST=smtp.example  HOTLOAD_SMTP_USER=...  HOTLOAD_SMTP_PASSWORD=...
 Then: `python -m hotload.preflight` must report **0 failures**, and every warning should be one you have chosen to accept.
 
 ## 4. Operating it
-- Alerts: canary down for a top site; queue depth; `payment HELD` and `payment amount mismatch` (ERROR logs); `report received kind=csam` (ERROR); webhook failure rate; 5xx rate; disk usage on `/data`.
+- Alerts: load `deploy/monitoring/alerts.yml` into Prometheus and scrape `/metrics` with `HOTLOAD_METRICS_TOKEN` (example in `deploy/monitoring/prometheus.yml`). Paging alerts: API or database down, 5xx rate, priority queue backlog, workers not working, a disputed payment, an open CSAM report, disk filling. The rules are unit-tested, but they have not run against a live deployment. A few alerts stay log-based (`payment amount mismatch`, `dispute RESOLVED`): see `deploy/monitoring/README.md`.
 - Weekly: review held payments and open reports; rotate nothing automatically (there is no key rotation tooling except `HOTLOAD_COOKIE_KEY` lists).
 - Rollback: redeploy the previous image tag; migrations are additive.
 - Admin: `python -m hotload.admin grant <email>` (server only); the admin console is `/admin/`.
@@ -107,5 +108,5 @@ Then: `python -m hotload.preflight` must report **0 failures**, and every warnin
 ## 5. Known limitations (honest list)
 FFmpeg-based trimming/live recording depend on the network egress filter; upstream proxies resolve names themselves;
 sessions are cookie-based (no device list UI, but `POST /api/v1/auth/logout-all` revokes all); quota windows are fixed 12 h;
-no email; no automatic refunds; no per-job disk quota; no seccomp profile; performance and load have **not** been
-tested beyond functional runs (no load test was done).
+no email; no automatic refunds; no per-job disk quota; no seccomp profile; load has been tested only
+locally (docs/LOADTEST.md: throughput scales with job slots); a staging load test with PostgreSQL, S3 and real sites remains.

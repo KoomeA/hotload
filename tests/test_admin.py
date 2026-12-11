@@ -268,3 +268,50 @@ def test_blocked_hosts_answer_451_even_when_dns_fails(c, monkeypatch):
     assert c.post("/api/v1/extract", json={"url": "https://gone.example.org/x"}).status_code == 451
     assert c.post("/api/v1/batches", json={"urls": ["https://gone.example.org/x"]}).status_code == 451
     assert c.post("/api/v1/jobs", json={"url": "https://other.example.org/x"}).status_code == 400  # unresolvable, not blocked
+
+
+class _SlowRules:
+    """Stands in for the database: counts blocklist reads, each taking a little while, like a busy SQLite file."""
+
+    def __init__(self):
+        self.calls, self.items = 0, []
+
+    async def blocked_items(self):
+        import asyncio
+
+        self.calls += 1
+        snapshot = list(self.items)
+        await asyncio.sleep(0.05)
+        return snapshot
+
+
+async def test_rule_cache_refreshes_once_for_a_burst():
+    """Found by the load test: on expiry, every concurrent request re-read the blocklist (100 at once). On SQLite each
+    read queues for the write lock, and some waited past the 5 s busy timeout and failed with 500."""
+    import asyncio
+
+    from hotload.api.admin import RuleCache
+
+    db = _SlowRules()
+    cache = RuleCache(db)
+    results = await asyncio.gather(*(cache.get() for _ in range(50)))
+    assert db.calls == 1
+    assert all(r is results[0] for r in results)
+
+
+async def test_rule_cache_change_during_a_refresh_is_not_lost():
+    """An admin adds a block while a refresh is in flight: that refresh may have read the old list, so the next request
+    must read again instead of trusting it for RULE_TTL seconds."""
+    import asyncio
+
+    from hotload.api.admin import RuleCache
+
+    db = _SlowRules()
+    cache = RuleCache(db)
+    inflight = asyncio.create_task(cache.get())
+    await asyncio.sleep(0.01)  # the refresh has read the (empty) list and is waiting
+    db.items = [BlockedItem(kind="host", value="blocked.example", reason="")]
+    cache.invalidate()
+    await inflight
+    assert (await cache.get()).blocks_url("https://blocked.example/x")
+    assert db.calls == 2

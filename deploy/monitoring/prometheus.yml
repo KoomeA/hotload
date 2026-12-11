@@ -1,0 +1,27 @@
+# Example Prometheus configuration for Hotload. Adjust the targets to your deployment; `promtool check config --syntax-only` passes on it (the token file only exists on the server).
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - alerts.yml
+
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: ["alertmanager:9093"]   # route severity="page" to a pager, severity="ticket" to email/chat
+
+scrape_configs:
+  # Every API replica. The rules expect this job name (HotloadApiDown uses `up{job="hotload-api"}`).
+  - job_name: hotload-api
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/hotload_metrics_token  # the value of HOTLOAD_METRICS_TOKEN
+    static_configs:
+      - targets: ["api:8000"]
+
+  # Host disk and memory (HotloadDiskFilling). Run node_exporter on each host that holds /data or the scratch volume.
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]

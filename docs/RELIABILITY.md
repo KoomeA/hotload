@@ -53,6 +53,10 @@ now, and what each layer can and cannot do:
   on their own bounded thread pool (`HOTLOAD_MAX_CONCURRENT_EXTRACTIONS`) that answers 503 when busy.
 - Downloads are bounded by plan: `max_filesize` (per plan), a running byte count that aborts lying servers, FFmpeg `-t`/`-fs`,
   one item per URL (no playlist fan-out), and a post-download duration check (`ffprobe`) for sites that report no duration.
+- Post-processing (merge, audio extraction, subtitles, SponsorBlock cuts) is bounded in wall-clock time: a job's FFmpeg/ffprobe
+  runs share a budget of `HOTLOAD_POSTPROCESS_TIMEOUT_SECONDS` (default 1800); the run that exceeds it is killed and the job
+  fails with a clear message
+  (`src/hotload/ffguard.py`). Without it, a stuck FFmpeg kept running in its thread even after arq's job timeout fired.
 - Containers: read-only root, `cap_drop: ALL`, `no-new-privileges`, non-root user, and memory/CPU/PID limits. Not yet:
   a seccomp profile and per-job disk quotas (use a size-limited volume for `/data` and monitor it).
 

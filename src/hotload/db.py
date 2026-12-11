@@ -624,6 +624,29 @@ class Database:
             return {"users": users, "paid_payments": paid, "open_reports": open_reports, "held_payments": held,
                     "disputed_payments": disputed, "scheduled_waiting": scheduled}
 
+    async def attention_counts(self, now: float | None = None) -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
+        """Things that need a person, as gauges for /metrics: held/disputed payments, open reports by kind and how long
+        the oldest has waited, waiting schedules. Every known label value is present (0 when none), so an alert on
+        "> 0" resolves cleanly."""
+        now = time.time() if now is None else now
+        kinds = ("copyright", "abuse", "csam", "other")
+        out: dict = {("hotload_payments_attention", (("status", st),)): 0 for st in ("held", "disputed")}
+        out.update({("hotload_reports_open", (("kind", k),)): 0 for k in kinds})
+        out.update({("hotload_reports_oldest_open_seconds", (("kind", k),)): 0 for k in kinds})
+        async with self.session() as s:
+            rows = await s.execute(select(Payment.status, func.count()).where(Payment.status.in_(("held", "disputed")))
+                                   .group_by(Payment.status))
+            for status, n in rows:
+                out[("hotload_payments_attention", (("status", status),))] = n
+            rows = await s.execute(select(Report.kind, func.count(), func.min(Report.created))
+                                   .where(Report.status == "open").group_by(Report.kind))
+            for kind, n, oldest in rows:
+                out[("hotload_reports_open", (("kind", kind),))] = n
+                out[("hotload_reports_oldest_open_seconds", (("kind", kind),))] = max(0.0, now - oldest)
+            waiting = (await s.execute(select(func.count()).select_from(Schedule).where(Schedule.state == "waiting"))).scalar_one()
+            out[("hotload_schedules_waiting", ())] = waiting
+        return out
+
     # --- API keys
     async def create_key(self, user_id: str, name: str, key_hash: str, webhook_secret: str, key_id: str) -> ApiKey:
         async with self.session() as s:

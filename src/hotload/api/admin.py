@@ -1,5 +1,6 @@
 """Public abuse/DMCA reporting and the admin takedown tools."""
 
+import asyncio
 import logging
 import time
 from typing import Literal
@@ -48,17 +49,32 @@ class PaymentAction(BaseModel):
 
 
 class RuleCache:
-    """Per-process snapshot of the blocklist, refreshed every RULE_TTL seconds and on any admin change."""
+    """Per-process snapshot of the blocklist, refreshed every RULE_TTL seconds and on any admin change.
+
+    One refresh at a time: when the snapshot expires under load, the requests that arrive meanwhile wait for that one
+    read instead of each querying the database (a burst of 100 re-reads made SQLite requests fail with "database is
+    locked"). A change made while a refresh is in flight marks the result stale, so the next request reads again."""
 
     def __init__(self, db):
         self.db, self._rules, self._at = db, Blocklist(), 0.0
+        self._lock = asyncio.Lock()
+        self._generation = 0
 
     async def get(self) -> Blocklist:
-        if time.monotonic() - self._at > RULE_TTL:
-            self._rules, self._at = Blocklist(await self.db.blocked_items()), time.monotonic()
-        return self._rules
+        if time.monotonic() - self._at <= RULE_TTL:
+            return self._rules
+        async with self._lock:
+            if time.monotonic() - self._at <= RULE_TTL:  # another request refreshed it while this one waited
+                return self._rules
+            generation = self._generation
+            rules = Blocklist(await self.db.blocked_items())
+            self._rules = rules
+            if generation == self._generation:  # no change during the read: trust it for RULE_TTL
+                self._at = time.monotonic()
+            return rules
 
     def invalidate(self) -> None:
+        self._generation += 1
         self._at = 0.0
 
 

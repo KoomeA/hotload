@@ -1,0 +1,186 @@
+# promtool test rules deploy/monitoring/alerts.test.yml   (run from this directory or pass the path; CI runs it)
+# Two API replicas (a, b) report the same Redis-backed values throughout, as they do in production: the rules must not
+# double-count them.
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+
+tests:
+  - name: backlog alerts only when jobs wait, and the priority pool is stricter
+    interval: 1m
+    input_series:
+      - series: 'hotload_queue_oldest_seconds{queue="default", instance="a"}'
+        values: "0 400x10"
+      - series: 'hotload_queue_oldest_seconds{queue="default", instance="b"}'
+        values: "0 400x10"
+      - series: 'hotload_queue_oldest_seconds{queue="priority", instance="a"}'
+        values: "0 90x10"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HotloadQueueBacklog
+        exp_alerts: []  # waiting, but not yet for 5 minutes
+      - eval_time: 7m
+        alertname: HotloadQueueBacklog
+        exp_alerts:
+          - exp_labels: { severity: ticket, queue: default }
+            exp_annotations:
+              summary: "Free-tier jobs wait 6m 40s before a worker picks them up"
+              runbook: "docs/SCALING.md: add workers (each serves 4 jobs at once) or check for stuck ones."
+      - eval_time: 7m
+        alertname: HotloadPriorityQueueBacklog
+        exp_alerts:
+          - exp_labels: { severity: page, queue: priority }
+            exp_annotations:
+              summary: "Paying customers' jobs wait 1m 30s before a worker picks them up"
+              runbook: "docs/SCALING.md: scale the worker-priority pool. Paid plans promise priority."
+
+  - name: workers down is told apart from workers busy
+    interval: 1m
+    input_series:
+      - series: 'hotload_queue_depth{queue="default", instance="a"}'
+        values: "5x30"
+      - series: 'hotload_jobs_running{instance="a"}'
+        values: "4x14 0x15"  # busy for 15 minutes, then nothing runs although jobs wait
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HotloadWorkersNotWorking
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: HotloadWorkersNotWorking
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: "Jobs are waiting and no worker is running any"
+              runbook: "The workers are down or cannot reach Redis. `docker compose ps`, then the worker logs."
+
+  - name: 5xx ratio is right when two replicas report the same counters
+    interval: 1m
+    input_series:
+      # 10% of responses are server errors; both replicas report the same Redis counters.
+      - series: 'hotload_http_responses_total{class="2xx", instance="a"}'
+        values: "0+90x30"
+      - series: 'hotload_http_responses_total{class="2xx", instance="b"}'
+        values: "0+90x30"
+      - series: 'hotload_http_responses_total{class="5xx", instance="a"}'
+        values: "0+10x30"
+      - series: 'hotload_http_responses_total{class="5xx", instance="b"}'
+        values: "0+10x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HotloadHigh5xxRate
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: "10% of API responses are server errors"
+              runbook: "Search the JSON logs for level ERROR. 503s on /extract mean the metadata pool is saturated (max_concurrent_extractions)."
+
+  - name: a few server errors among many requests do not page
+    interval: 1m
+    input_series:
+      - series: 'hotload_http_responses_total{class="2xx", instance="a"}'
+        values: "0+990x30"
+      - series: 'hotload_http_responses_total{class="5xx", instance="a"}'
+        values: "0+10x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HotloadHigh5xxRate
+        exp_alerts: []
+
+  - name: things that need a person fire at once and resolve when handled
+    interval: 1m
+    input_series:
+      - series: 'hotload_reports_open{kind="csam", instance="a"}'
+        values: "0 1 1 0"
+      - series: 'hotload_reports_open{kind="csam", instance="b"}'
+        values: "0 1 1 0"
+      - series: 'hotload_payments_attention{status="held", instance="a"}'
+        values: "0 2 2 2"
+      - series: 'hotload_payments_attention{status="disputed", instance="a"}'
+        values: "0 0 0 0"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: HotloadCsamReport
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: HotloadCsamReport
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: "An open CSAM report needs action now"
+              runbook: "Admin console /admin/: block the URL and follow the agreed reporting procedure (docs/LAUNCH.md section 2). Never download the reported URL."
+      - eval_time: 3m
+        alertname: HotloadCsamReport
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HotloadPaymentHeld
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: "2 payment(s) received but not granted"
+              runbook: "docs/PAYMENTS.md section 5: refund or credit each one from the admin console."
+      - eval_time: 2m
+        alertname: HotloadPaymentDisputed
+        exp_alerts: []
+
+  - name: database and canary health
+    interval: 1m
+    input_series:
+      - series: 'hotload_db_up{instance="a"}'
+        values: "1 1 0 0 0 0"
+      - series: 'hotload_db_up{instance="b"}'
+        values: "1 1 1 1 1 1"  # the other replica is fine: replica a still fails its requests
+      - series: 'hotload_canary_last_run_timestamp{instance="a"}'
+        values: "0x90"  # never refreshed after the start
+      - series: 'hotload_canary_up{name="youtube", site="youtube.com", instance="a"}'
+        values: "1 0x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HotloadDatabaseDown
+        exp_alerts:
+          - exp_labels: { severity: page, instance: a }
+            exp_annotations:
+              summary: "API replica a cannot query the database"
+              runbook: "Sign-in, payments and history fail while this lasts. Check the database server and HOTLOAD_DATABASE_URL."
+      - eval_time: 40m
+        alertname: HotloadCanaryFailing
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: HotloadCanaryFailing
+        exp_alerts:
+          - exp_labels: { severity: ticket, name: youtube, site: youtube.com }
+            exp_annotations:
+              summary: "Canary youtube (youtube.com) has failed for 45 minutes"
+              runbook: "docs/RELIABILITY.md: a yt-dlp bump (bot PR) or a proxy route usually fixes it. Check from the production egress IP."
+      - eval_time: 60m
+        alertname: HotloadCanaryNotRunning
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: HotloadCanaryNotRunning
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: "No canary run for over an hour"
+              runbook: "The canary runs inside the workers every 15 minutes: the workers are down or HOTLOAD_CANARY_ENABLED=false."
+
+  - name: reports alert on how long the oldest waited, not on how many are open
+    interval: 1h
+    input_series:
+      # A steady stream: always one report open, but each is handled within the hour.
+      - series: 'hotload_reports_open{kind="copyright", instance="a"}'
+        values: "1x30"
+      - series: 'hotload_reports_oldest_open_seconds{kind="copyright", instance="a"}'
+        values: "1800x30"
+      # One abuse report nobody handles.
+      - series: 'hotload_reports_oldest_open_seconds{kind="abuse", instance="a"}'
+        values: "0 3600+3600x29"
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: HotloadReportsWaiting
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: HotloadReportsWaiting
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: "Abuse/copyright reports have waited over a day"
+              runbook: "Admin console /admin/. DMCA notices need prompt handling (docs/legal/DMCA.md)."
