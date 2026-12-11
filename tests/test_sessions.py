@@ -218,3 +218,23 @@ def test_describe_agent(ua, label):
 ])
 def test_coarse_network(ip, net):
     assert auth.coarse_network(ip) == net
+
+
+def test_signing_out_with_an_old_cookie_kills_its_copies(c):
+    uid = c.post("/api/v1/auth/register", json={"email": "u@example.com", "password": PW}).json()["id"]
+    old = c.app.state.sessions.issue(uid, 0)
+    use(c, old)
+    assert c.post("/api/v1/auth/logout").status_code == 204
+    use(c, old)  # a copy taken before the sign-out
+    assert c.get("/api/v1/me").status_code == 401
+
+
+async def test_a_long_lived_session_still_in_use_is_not_purged(db):
+    user = await db.add_user(email="a@example.com", password_hash="x")
+    now = time.time()
+    old = await db.start_session(user.id, "kept", "", auth.MAX_AGE, now=now - auth.MAX_AGE - 100)
+    await db.touch_session(old, "", now=now - 60)  # signed in 30+ days ago, its cookie re-issued and used a minute ago
+    stale = await db.start_session(user.id, "stale", "", auth.MAX_AGE, now=now - auth.MAX_AGE - 50)
+    await db.start_session(user.id, "new", "", auth.MAX_AGE, now=now)
+    assert {r["label"] for r in await db.list_sessions(user.id)} == {"kept", "new"}
+    assert stale.id not in {r["id"] for r in await db.list_sessions(user.id)}

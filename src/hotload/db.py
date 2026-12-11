@@ -351,11 +351,12 @@ class Database:
 
     # --- signed-in sessions (one row per browser; see UserSession)
     async def start_session(self, user_id: str, label: str, network: str, max_age: int, now: float | None = None) -> UserSession:
-        """A new row for a sign-in. Rows past the cookie's lifetime are dropped, and so are the oldest beyond
-        SESSIONS_PER_USER, so the table cannot grow without bound however often someone signs in."""
+        """A new row for a sign-in. Rows unused for longer than the cookie's lifetime are dropped (no cookie for them can still
+        be valid: a cookie is only ever re-issued during a request, which also marks the row as seen), and so are the least
+        recently used beyond SESSIONS_PER_USER, so the table cannot grow without bound however often someone signs in."""
         now = now or time.time()
         async with self.session() as s, s.begin():
-            await s.execute(delete(UserSession).where(UserSession.user_id == user_id, UserSession.created < now - max_age))
+            await s.execute(delete(UserSession).where(UserSession.user_id == user_id, UserSession.last_seen < now - max_age))
             keep = select(UserSession.id).where(UserSession.user_id == user_id).order_by(
                 UserSession.last_seen.desc()).limit(SESSIONS_PER_USER - 1)
             await s.execute(delete(UserSession).where(UserSession.user_id == user_id, UserSession.id.not_in(keep)))
@@ -377,7 +378,8 @@ class Database:
         if now - row.last_seen < SESSION_TOUCH_SECONDS and row.network == network:
             return
         async with self.session() as s:
-            await s.execute(update(UserSession).where(UserSession.id == row.id).values(last_seen=now, network=network))
+            values = {"last_seen": now, **({"network": network} if network else {})}
+            await s.execute(update(UserSession).where(UserSession.id == row.id).values(**values))
             await s.commit()
 
     async def list_sessions(self, user_id: str, current_id: str | None = None) -> list[dict]:

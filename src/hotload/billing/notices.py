@@ -65,36 +65,53 @@ def held(payment, user, account_url: str, seller: str | None) -> tuple[str, str]
             f"{_plan_line(user)}\n" + _footer(account_url, seller))
 
 
-def refunded(payment, user, account_url: str, seller: str | None) -> tuple[str, str]:
+def _effect(entitlement: str) -> str:
+    """One sentence on what the change did to the plan, from Database.reverse_payment's own answer (never assumed)."""
+    if entitlement in ("shortened", "revoked"):
+        return "The time this payment bought has been taken off your plan.\n\n"
+    if entitlement == "skipped_higher_plan":
+        return "You have a higher plan active now, so it was left as it is.\n\n"
+    return ""  # nothing to take back (already taken, a lapsed or manually granted plan): the plan line says where things stand
+
+
+def refunded(payment, user, account_url: str, seller: str | None, entitlement: str = "none") -> tuple[str, str]:
     return ("Your Hotload payment was refunded",
             f"We refunded your payment of {_amount(payment)} for {_label(payment)} (reference {payment.id}).\n\n"
             "Depending on your bank or payment provider, the money can take several days to show in your account.\n\n"
-            f"{_plan_line(user)}\n" + _footer(account_url, seller))
+            f"{_effect(entitlement)}{_plan_line(user)}\n" + _footer(account_url, seller))
 
 
-def disputed(payment, user, account_url: str, seller: str | None) -> tuple[str, str]:
-    return ("Your Hotload plan is paused while a payment dispute is open",
+def disputed(payment, user, account_url: str, seller: str | None, entitlement: str = "none") -> tuple[str, str]:
+    paused = entitlement in ("shortened", "revoked")
+    return ("Your Hotload plan is paused while a payment dispute is open" if paused else "A dispute was opened about your Hotload payment",
             f"Your bank or card issuer told us that you disputed your payment of {_amount(payment)} for "
             f"{_label(payment)} (reference {payment.id}).\n\n"
-            "While the dispute is open, the time this payment bought is taken off your plan. If the dispute is "
-            "settled in favour of the payment, it is given back. If you did not mean to dispute it, contact your bank, "
-            "or reply to us with the reference above.\n\n"
+            + ("While the dispute is open, the time this payment bought is taken off your plan. If the dispute is settled "
+               "in favour of the payment, it is given back. " if paused else _effect(entitlement))
+            + "If you did not mean to dispute it, contact your bank, or reply to us with the reference above.\n\n"
             f"{_plan_line(user)}\n" + _footer(account_url, seller))
 
 
-def restored(payment, user, account_url: str, seller: str | None) -> tuple[str, str]:
+def restored(payment, user, account_url: str, seller: str | None, entitlement: str = "granted") -> tuple[str, str]:
+    if entitlement == "held":
+        return ("The dispute about your Hotload payment is closed",
+                f"The dispute about your payment of {_amount(payment)} for {_label(payment)} (reference {payment.id}) is "
+                "closed and the payment stands. You have a higher plan active now, so its time was not added to it: "
+                "someone will look at it and credit or refund you. You do not need to do anything.\n\n"
+                f"{_plan_line(user)}\n" + _footer(account_url, seller))
     return ("Your Hotload plan is restored",
             f"The dispute about your payment of {_amount(payment)} for {_label(payment)} (reference {payment.id}) is "
             "closed and the payment stands, so the time it bought is back on your plan.\n\n"
             f"{_plan_line(user)}\n" + _footer(account_url, seller))
 
 
-def charged_back(payment, user, account_url: str, seller: str | None) -> tuple[str, str]:
+def charged_back(payment, user, account_url: str, seller: str | None, entitlement: str = "none") -> tuple[str, str]:
     return ("Your Hotload payment was reversed by your bank",
             f"Your bank or card issuer reversed your payment of {_amount(payment)} for {_label(payment)} "
-            f"(reference {payment.id}) and returned the money to you. The time it bought has been taken off your plan.\n\n"
-            f"{_plan_line(user)}\n" + _footer(account_url, seller))
+            f"(reference {payment.id}) and returned the money to you.\n\n"
+            f"{_effect(entitlement)}{_plan_line(user)}\n" + _footer(account_url, seller))
 
 
-# Which notice a reversal sends. The value is called only when the reversal actually changed something.
-FOR_REVERSAL = {"refund": refunded, "dispute": disputed, "chargeback": charged_back}
+# Which notice a reversal sends, given the action. Called only when the reversal actually changed something, with the
+# entitlement effect Database.reverse_payment reported.
+FOR_REVERSAL = {"refund": refunded, "dispute": disputed, "dispute_won": restored, "chargeback": charged_back}

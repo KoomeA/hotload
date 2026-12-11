@@ -148,7 +148,7 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
         else:
             app.state.enqueue = enqueue
         yield
-        await app.state.billing.idle(timeout=10)  # let receipts that are on their way go out
+        await app.state.billing.idle(timeout=20)  # longer than one SMTP attempt (15 s): let receipts on their way go out
         if pool:
             await pool.aclose()
         app.state.extract_pool.shutdown(wait=False, cancel_futures=True)

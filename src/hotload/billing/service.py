@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import functools
 import logging
 import time
 
@@ -37,6 +39,22 @@ class BillingService:
         self.settings, self.db, self.providers, self.mailer = settings, db, providers, mailer
         self._mail_tasks: set[asyncio.Task] = set()
         self._last_mail: dict[str, asyncio.Task] = {}
+        self._locks: dict[str, list] = {}  # payment id -> [lock, users]
+
+    @contextlib.asynccontextmanager
+    async def _one_change(self, payment_id: str):
+        """Changes to one payment, and the writing of their emails, happen one at a time in this process, so each email
+        describes the state its own change left and the emails queue in the order the changes were made. (Across API
+        replicas two changes can still race; each email is still true of a moment just after its change.)"""
+        entry = self._locks.setdefault(payment_id, [asyncio.Lock(), 0])
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                yield
+        finally:
+            entry[1] -= 1
+            if not entry[1]:
+                del self._locks[payment_id]
 
     async def _notify(self, payment_id: str, build) -> None:
         """Email the payment's owner about a change that just happened. The message is written now, from the payment and
@@ -54,7 +72,7 @@ class BillingService:
         except Exception as exc:  # noqa: BLE001 - the money side already happened; a lost email must not surface as an error
             log(logger, "payment email failed", logging.WARNING, payment=payment_id, error=type(exc).__name__)
             return
-        # Emails about one payment go out in the order the changes happened (never a refund notice before its receipt).
+        # Emails about one payment go out in the order they were written (see _one_change), never a refund before its receipt.
         before = self._last_mail.get(payment_id)
         task = asyncio.create_task(self._send(payment_id, to, subject, body, before))
         self._last_mail[payment_id] = task
@@ -75,9 +93,13 @@ class BillingService:
             log(logger, "payment email failed", logging.WARNING, payment=payment_id, error=type(exc).__name__)
 
     async def idle(self, timeout: float = 20) -> None:
-        """Wait for emails still being sent (shutdown, tests)."""
+        """Wait for emails still being sent (shutdown, tests). Any still unsent afterwards are logged by payment id, so an
+        operator can tell those customers (a settled payment is never notified again)."""
         if self._mail_tasks:
             await asyncio.wait(set(self._mail_tasks), timeout=timeout)
+        for payment_id, task in list(self._last_mail.items()):
+            if not task.done():
+                log(logger, "payment email NOT SENT before shutdown", logging.ERROR, payment=payment_id)
 
     async def start_checkout(self, user, effective_tier: str, plan_key: str, provider: str, currency: str,
                              return_base: str) -> tuple[Payment, str]:
@@ -120,16 +142,8 @@ class BillingService:
                 log(logger, "payment amount mismatch", logging.ERROR, payment=payment.id, expected=payment.amount_minor,
                     got=verified.amount_minor, currency=verified.currency)
                 return payment
-            outcome = await self.db.complete_payment(payment.id)
-            if outcome == "granted":
-                late = payment.status != "pending"
-                log(logger, "payment completed", logging.ERROR if late else logging.INFO, payment=payment.id,
-                    provider=payment.provider, plan=payment.plan, paid_after_close=late)
-                await self._notify(payment.id, notices.receipt)
-            elif outcome == "held":
-                log(logger, "payment HELD: money received but not granted (higher plan active or account gone): "
-                    "refund or credit it", logging.ERROR, payment=payment.id, provider=payment.provider, plan=payment.plan)
-                await self._notify(payment.id, notices.held)
+            async with self._one_change(payment.id):
+                await self._settle(payment)
         elif payment.status != "pending":
             return payment  # an already closed payment that is still unpaid stays closed
         elif verified.status in ("failed", "expired"):
@@ -137,6 +151,18 @@ class BillingService:
         elif payment.created < time.time() - PENDING_MAX_AGE:
             await self.db.close_payment(payment.id, "expired")
         return await self.db.get_payment(payment.id)
+
+    async def _settle(self, payment: Payment) -> None:
+        outcome = await self.db.complete_payment(payment.id)
+        if outcome == "granted":
+            late = payment.status != "pending"
+            log(logger, "payment completed", logging.ERROR if late else logging.INFO, payment=payment.id,
+                provider=payment.provider, plan=payment.plan, paid_after_close=late)
+            await self._notify(payment.id, notices.receipt)
+        elif outcome == "held":
+            log(logger, "payment HELD: money received but not granted (higher plan active or account gone): "
+                "refund or credit it", logging.ERROR, payment=payment.id, provider=payment.provider, plan=payment.plan)
+            await self._notify(payment.id, notices.held)
 
     async def _reversal_event(self, provider: str, kind: str, payment_id: str) -> str:
         """A signed provider notice about a refund or dispute. The signature proves who sent it. The automatic effects are
@@ -174,16 +200,16 @@ class BillingService:
 
     async def reverse(self, payment_id: str, action: str, actor: str, note: str = "") -> dict:
         """Refund / dispute / dispute won / chargeback bookkeeping (Database.reverse_payment), with the alerts."""
+        async with self._one_change(payment_id):
+            return await self._reverse(payment_id, action, actor, note)
+
+    async def _reverse(self, payment_id: str, action: str, actor: str, note: str) -> dict:
         result = await self.db.reverse_payment(payment_id, action, actor, note)
         if result["changed"]:
             level = logging.INFO if action in ("refund", "dispute_won") else logging.ERROR
             log(logger, f"payment {action.upper().replace('_', ' ')}", level, payment=payment_id, actor=actor,
                 status=result["status"], entitlement=result["entitlement"])
-            if action == "dispute_won":
-                # Won: the plan was granted again, or held because a higher plan is active now (same as a late payment).
-                await self._notify(payment_id, notices.restored if result["entitlement"] == "granted" else notices.held)
-            else:
-                await self._notify(payment_id, notices.FOR_REVERSAL[action])
+            await self._notify(payment_id, functools.partial(notices.FOR_REVERSAL[action], entitlement=result["entitlement"]))
         return result
 
     async def refund(self, payment: Payment, actor: str, note: str, through_provider: bool) -> dict:

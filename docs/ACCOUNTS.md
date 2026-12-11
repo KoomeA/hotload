@@ -6,10 +6,11 @@
   out on its own (account page, `GET /api/v1/me/sessions`, `DELETE /api/v1/me/sessions/{id}`,
   `POST /api/v1/me/sessions/end-others`). Signing out deletes the row, so a copied cookie dies with it. Only a browser/OS
   label (from the User-Agent, which itself is not kept) and the network last seen (/24 for IPv4, /48 for IPv6, not the
-  address) are stored. `last_seen` is written at most every 5 minutes; rows older than the cookie's 30 days, and beyond
-  the 50 most recent per account, are dropped at the next sign-in. API keys cannot read or end sessions.
+  address) are stored. `last_seen` is written at most every 5 minutes; rows unused for the cookie's 30 days, and beyond
+  the 50 most recently used per account, are dropped at the next sign-in. API keys cannot read or end sessions.
 - Cookies issued before this release carry no session id. They keep working until they expire (30 days after they were
-  issued) and are not listed; "Sign out all other devices" and "sign out everywhere" end them too.
+  issued) and are not listed; "Sign out all other devices" and "sign out everywhere" end them too. Signing out with such a
+  cookie signs the account out everywhere (it has no row to delete, and its copies must stop working).
 - Cross-site request protection: state-changing requests carrying an `Origin` that is not this site (or in
   `HOTLOAD_ALLOWED_ORIGINS`) get 403. Non-browser clients send no `Origin` and are unaffected.
 - Login brute-force limit (10 tries / 15 min per address+email), sign-up limit (5 / hour per address), uniform error for

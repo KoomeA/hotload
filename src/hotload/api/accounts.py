@@ -2,6 +2,7 @@
 
 import logging
 import re
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from email_validator import EmailNotValidError, validate_email
@@ -218,6 +219,10 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
         session = app.state.sessions.read(request.cookies.get(auth.COOKIE))
         if session is not None and session[2]:
             await app.state.db.end_session(session[0], session[2])  # gone from the device list, and a copy stops working
+        elif session is not None and await current_user(request) is not None:
+            # A cookie from before the device list has no row to delete, so the only way to make its copies stop working
+            # is to end every session of the account. It happens once per such browser, during the 30 days after upgrade.
+            await app.state.db.bump_epoch(session[0])
         response.delete_cookie(auth.COOKIE, path="/")
 
     @app.post("/api/v1/auth/logout-all", status_code=204)
@@ -254,6 +259,8 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
             await set_cookie(response, request, user)  # an old cookie: move this browser onto a listed session
         else:
             write_cookie(response, user, current)
+            await app.state.db.touch_session(SimpleNamespace(id=current, last_seen=0, network=""),
+                                             auth.coarse_network(client_ip(request)))  # the re-issued cookie counts as use
         return {"ended": ended}
 
     @app.get("/api/v1/me")

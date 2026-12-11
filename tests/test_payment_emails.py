@@ -211,3 +211,85 @@ def test_webhook_payment_and_admin_refund_email_the_customer(tmp_path, monkeypat
         c.portal.call(app.state.billing.idle)
     mine = [(s, b) for to, s, b in mailer.sent if to == "buyer@example.com" and "Confirm" not in s]
     assert [s for s, _ in mine] == ["Receipt for your Hotload payment (Pro, 30 days)", "Your Hotload payment was refunded"]
+
+
+# --- the email says what actually happened to the plan ---------------------------------------------------------------
+
+async def test_a_chargeback_after_a_dispute_does_not_claim_to_take_time_twice(db, mailer, tmp_path):
+    svc = service(db, mailer, tmp_path)
+    user = await db.add_user(email="a@example.com", password_hash="x")
+    p = await paid(svc, db, user)
+    await svc.reverse(p.id, "dispute", "provider:paystack")
+    await svc.reverse(p.id, "chargeback", "admin1")
+    await svc.idle()
+    dispute, chargeback = mailer.sent[1][2], mailer.sent[2][2]
+    assert "taken off your plan" in dispute
+    assert "taken off" not in chargeback and "free plan" in chargeback  # the dispute already took it
+
+
+async def test_a_higher_plan_left_alone_is_described_as_such(db, mailer, tmp_path):
+    svc = service(db, mailer, tmp_path)
+    user = await db.add_user(email="a@example.com", password_hash="x")
+    cheap = await paid(svc, db, user, "premium_30")
+    await paid(svc, db, user, "pro_30")  # an upgrade: Pro now
+    await svc.reverse(cheap.id, "chargeback", "admin1")
+    await svc.idle()
+    _, subject, body = mailer.sent[-1]
+    assert subject == "Your Hotload payment was reversed by your bank"
+    assert "taken off" not in body and "higher plan active now, so it was left as it is" in body
+    assert "Your Pro plan is active until" in body
+
+
+async def test_a_won_dispute_that_cannot_be_granted_says_so(db, mailer, tmp_path):
+    svc = service(db, mailer, tmp_path)
+    user = await db.add_user(email="a@example.com", password_hash="x")
+    p = await paid(svc, db, user, "premium_30")
+    await svc.reverse(p.id, "dispute", "provider:paystack")
+    await paid(svc, db, user, "pro_30")  # bought Pro while the dispute was open
+    await svc.reverse(p.id, "dispute_won", "admin1")
+    await svc.idle()
+    _, subject, body = mailer.sent[-1]
+    assert (await db.get_payment(p.id)).status == "held"
+    assert subject == "The dispute about your Hotload payment is closed" and "credit or refund you" in body
+    assert "already has a higher plan" not in body
+
+
+async def test_changes_racing_on_one_payment_email_in_the_order_they_were_made(db, mailer, tmp_path, monkeypatch):
+    """The first change's email is slow to write (a slow database read). The second change must not overtake it."""
+    import asyncio
+
+    svc = service(db, mailer, tmp_path)
+    user = await db.add_user(email="a@example.com", password_hash="x")
+    p = await paid(svc, db, user)
+    await svc.idle()
+    real, delays = db.user_by_id, [0.3]
+
+    async def slow_first(user_id):
+        await asyncio.sleep(delays.pop() if delays else 0)
+        return await real(user_id)
+
+    monkeypatch.setattr(db, "user_by_id", slow_first)
+    first = asyncio.create_task(svc.reverse(p.id, "dispute", "provider:paystack"))
+    await asyncio.sleep(0.05)  # the dispute is recorded and its email is being written
+    await svc.reverse(p.id, "chargeback", "admin1")
+    await first
+    await svc.idle()
+    assert [e["kind"] for e in await db.payment_events(p.id)] == ["dispute", "chargeback"]
+    assert [s for _, s, _ in mailer.sent[1:]] == ["Your Hotload plan is paused while a payment dispute is open",
+                                                  "Your Hotload payment was reversed by your bank"]
+
+
+async def test_emails_still_stuck_at_shutdown_are_logged(db, tmp_path, logs):
+    import asyncio
+
+    class Stuck:
+        async def send(self, *_):
+            await asyncio.sleep(60)
+
+    svc = service(db, Stuck(), tmp_path)
+    user = await db.add_user(email="a@example.com", password_hash="x")
+    p = await paid(svc, db, user)
+    await svc.idle(timeout=0.05)
+    assert "payment email NOT SENT before shutdown" in logs.text and p.id in logs.text
+    for task in list(svc._mail_tasks):
+        task.cancel()
