@@ -134,7 +134,8 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
         app.state.extract_pool = ThreadPoolExecutor(max_workers=settings.max_concurrent_extractions, thread_name_prefix="extract")
         app.state.extract_slots = asyncio.Semaphore(settings.max_concurrent_extractions)
         app.state.http = http_client or httpx.AsyncClient(follow_redirects=False)
-        app.state.billing = BillingService(settings, app.state.db, build_providers(settings, app.state.http))
+        app.state.billing = BillingService(settings, app.state.db, build_providers(settings, app.state.http),
+                                           mailer=app.state.mailer)
         settings.output_dir.mkdir(parents=True, exist_ok=True)
         app.state.redis = redis or Redis.from_url(settings.redis_url, decode_responses=True)
         app.state.store = JobStore(app.state.redis, settings.job_ttl_seconds)
@@ -147,6 +148,7 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
         else:
             app.state.enqueue = enqueue
         yield
+        await app.state.billing.idle(timeout=20)  # longer than one SMTP attempt (15 s): let receipts on their way go out
         if pool:
             await pool.aclose()
         app.state.extract_pool.shutdown(wait=False, cancel_futures=True)

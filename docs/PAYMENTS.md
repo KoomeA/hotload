@@ -110,8 +110,16 @@ memory of its documentation, which could not be fetched. The code treats an unre
 fails safe (nothing happens automatically; the console still works). Confirm in Paystack test mode, then correct
 `billing/paystack.py` if needed.
 
+**Emails to the customer** (when SMTP is set up, see `docs/ACCOUNTS.md`): a receipt when a payment is granted (reference,
+date, item, amount, payment method, the plan's new end date, and `HOTLOAD_RECEIPT_SELLER` under "Sold by"), and a notice
+when a payment is held, refunded, disputed, restored after a won dispute, or charged back. Each is written from the payment
+and the account right after the change and sent in the background (`billing/notices.py`, `BillingService._notify`), in
+order per payment; a mail failure is logged (`payment email failed`) and never affects the payment. Repeated webhooks or
+clicks that change nothing send nothing. Many countries require the seller's legal name and address on a receipt, so set
+`HOTLOAD_RECEIPT_SELLER`; VAT/GST is not shown (see the tax item in section 6).
+
 **Not built:** partial refunds, automatic account suspension after repeated chargebacks (a person who charges back can open a
-new account: watch the `payment CHARGEBACK` ERROR logs), refund and receipt emails to the customer, and CCBill/Segpay-style
+new account: watch the `payment CHARGEBACK` ERROR logs), tax (VAT/GST) lines on receipts, and CCBill/Segpay-style
 processor modules (their webhook formats are not known here).
 
 ## 6. Before taking real money

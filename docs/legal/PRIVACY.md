@@ -8,6 +8,8 @@ Last updated: [DATE]. Controller: [COMPANY NAME], [ADDRESS], [PRIVACY EMAIL].
 | The web addresses you submit, and the job's result | To do the download you asked for | Job data about 2 hours; files about 1 hour |
 | Your IP address | Abuse prevention and rate limits (kept as counters in a fast store); security logs | Counters minutes to 12 hours; logs [N] days |
 | Account: email, password (stored only as a salted hash), plan, history of your downloads (address, title, site, format) | Run your account and show your history | Until you delete it (history keeps your last 200 items; you can clear it) |
+| Signed-in devices: a browser and system label (e.g. "Firefox on Windows") and the network last used (your address shortened to its network, e.g. 203.0.113.x) | Let you see and sign out your devices | Until that browser signs out, or 30 days after sign-in |
+| Emails we send you: receipts and notices about your payments | Proof of purchase; telling you when a payment changes | In your mailbox; we keep the payment record (row below) |
 | API keys (stored only as a hash) and usage counts | API access and limits | Until revoked / 90 days of counts |
 | Saved cookies (only if you use that feature) | Downloads from sites where you are signed in | Encrypted; until you delete them or your account |
 | Payments: provider reference, plan, amount, status | Provide and account for your purchase; tax records | As required by law ([N] years) |

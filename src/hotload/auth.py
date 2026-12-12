@@ -30,20 +30,58 @@ class Sessions:
             secret = secrets.token_urlsafe(48)
         self.signer = URLSafeTimedSerializer(secret, salt="hotload-session")
 
-    def issue(self, user_id: str, epoch: int = 0) -> str:
-        return self.signer.dumps({"uid": user_id, "ep": epoch, "iat": int(time.time())})
+    def issue(self, user_id: str, epoch: int = 0, session_id: str | None = None) -> str:
+        data = {"uid": user_id, "ep": epoch, "iat": int(time.time())}
+        if session_id:
+            data["sid"] = session_id
+        return self.signer.dumps(data)
 
-    def read(self, token: str | None) -> tuple[str, int] | None:
-        """(user id, session epoch) from a valid token. The caller must compare the epoch with the user's current one:
-        bumping `users.session_epoch` revokes every session issued before it."""
+    def read(self, token: str | None) -> tuple[str, int, str | None] | None:
+        """(user id, session epoch, session id) from a valid token. The caller must compare the epoch with the user's
+        current one (bumping `users.session_epoch` revokes every session issued before it) and check that the session's
+        row still exists (deleting it signs that one browser out). Cookies issued before session rows existed carry no
+        session id: they are honoured until they expire (MAX_AGE) or the epoch moves."""
         if not token:
             return None
         try:
             data = self.signer.loads(token, max_age=MAX_AGE)
         except BadSignature:
             return None
-        uid = data.get("uid") if isinstance(data, dict) else None
-        return (uid, int(data.get("ep", 0))) if isinstance(uid, str) else None
+        if not isinstance(data, dict) or not isinstance(data.get("uid"), str):
+            return None
+        sid = data.get("sid")
+        return data["uid"], int(data.get("ep", 0)), sid if isinstance(sid, str) and sid else None
+
+
+_BROWSERS = (("Edg/", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser/", "Samsung Internet"), ("Firefox/", "Firefox"),
+             ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+_SYSTEMS = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "ChromeOS"), ("Windows", "Windows"),
+            ("Macintosh", "macOS"), ("Mac OS X", "macOS"), ("Linux", "Linux"))
+
+
+def describe_agent(user_agent: str | None) -> str:
+    """'Firefox on Windows' from a User-Agent header. Only this label is stored, never the header (which is close to a
+    fingerprint). Order matters: Edge and Opera also say Chrome, and Chrome also says Safari."""
+    ua = (user_agent or "")[:512]
+    browser = next((name for marker, name in _BROWSERS if marker in ua), None)
+    system = next((name for marker, name in _SYSTEMS if marker in ua), None)
+    if browser and system:
+        return f"{browser} on {system}"
+    return browser or system or "Unknown browser"
+
+
+def coarse_network(ip: str | None) -> str:
+    """The network an address belongs to, not the address: enough to tell home from abroad, not to single out a house."""
+    import ipaddress
+
+    try:
+        addr = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return ""
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    prefix = 24 if addr.version == 4 else 48
+    return str(ipaddress.ip_network(f"{addr}/{prefix}", strict=False))
 
 
 class Tokens:

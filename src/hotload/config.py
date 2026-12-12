@@ -14,13 +14,15 @@ class Settings(BaseSettings):
     public_url: str | None = None  # e.g. https://hotload.example (OAuth callbacks, same-origin check)
     cookie_secure: bool | None = None  # None = secure whenever public_url is https (recommended); set explicitly to override
     registration_open: bool = True
-    # --- email (verification and password reset). Off until smtp_host, mail_from and public_url are all set. ---
+    # --- email (verification, password reset, receipts and refund notices). Off until smtp_host, mail_from and public_url
+    # are all set. ---
     smtp_host: str | None = None
     smtp_port: int = 587
     smtp_user: str | None = None
     smtp_password: str | None = None
     smtp_security: Literal["starttls", "ssl", "none"] = "starttls"  # ssl = implicit TLS (port 465); none only for a local relay
     mail_from: str | None = None  # e.g. "Hotload <no-reply@hotload.example>"
+    receipt_seller: str | None = None  # printed on receipts: legal name, address, tax/company number (use \n for new lines)
     require_verified_email: bool = False  # hosted: unverified password accounts cannot buy plans or create API keys
     quotas_enabled: bool = False  # self-host default: unlimited. The hosted service turns this on.
     allowed_origins: list[str] = []  # extra Origins allowed to make state-changing requests (e.g. extensions)

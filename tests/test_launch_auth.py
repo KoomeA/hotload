@@ -73,16 +73,23 @@ def test_oauth_takeover_cuts_off_everything_the_pre_registrant_held(make, monkey
 
 # --- revocable sessions -----------------------------------------------------------------------------------------
 
-def test_logout_all_revokes_every_session_including_copies(make):
+def test_logout_ends_the_session_itself_so_a_copied_cookie_dies_too(make):
     c = make()
     signup(c)
     copied = c.cookies.get("hl_session")  # e.g. stolen from a shared computer
     assert c.post("/api/v1/auth/logout").status_code == 204
     c.cookies.set("hl_session", copied)
-    assert c.get("/api/v1/me").status_code == 200  # plain logout only clears this browser (stateless sessions)
+    assert c.get("/api/v1/me").status_code == 401  # the session's row is gone, so every copy of its cookie is dead
+
+
+def test_logout_all_revokes_every_session_including_copies(make):
+    c = make()
+    signup(c)
+    copied = c.cookies.get("hl_session")
+    assert c.post("/api/v1/auth/login", json={"email": "u@example.com", "password": PW}).status_code == 200  # a 2nd browser
     assert c.post("/api/v1/auth/logout-all").status_code == 204
     c.cookies.set("hl_session", copied)
-    assert c.get("/api/v1/me").status_code == 401  # now the copy is dead too
+    assert c.get("/api/v1/me").status_code == 401  # the other session is dead too
     assert c.post("/api/v1/auth/login", json={"email": "u@example.com", "password": PW}).status_code == 200  # but login works
 
 

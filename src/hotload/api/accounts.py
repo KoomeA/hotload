@@ -2,6 +2,7 @@
 
 import logging
 import re
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from email_validator import EmailNotValidError, validate_email
@@ -53,9 +54,15 @@ def _email(raw: str) -> str:
 def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
     oauth_client = oauth.build(settings)
 
-    def set_cookie(response: Response, user) -> None:
-        response.set_cookie(auth.COOKIE, app.state.sessions.issue(user.id, user.session_epoch), max_age=auth.MAX_AGE,
-                            httponly=True, samesite="lax", secure=settings.secure_cookies, path="/")
+    def write_cookie(response: Response, user, session_id: str | None) -> None:
+        response.set_cookie(auth.COOKIE, app.state.sessions.issue(user.id, user.session_epoch, session_id),
+                            max_age=auth.MAX_AGE, httponly=True, samesite="lax", secure=settings.secure_cookies, path="/")
+
+    async def set_cookie(response: Response, request: Request, user) -> None:
+        """Sign this browser in: a new row in the device list, and a cookie that names it."""
+        row = await app.state.db.start_session(user.id, auth.describe_agent(request.headers.get("user-agent")),
+                                               auth.coarse_network(client_ip(request)), auth.MAX_AGE)
+        write_cookie(response, user, row.id)
 
     async def current_user(request: Request):
         """The signed-in user for a cookie session, or None.
@@ -68,8 +75,20 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
         session = app.state.sessions.read(request.cookies.get(auth.COOKIE))
         if session is None:
             return None
-        user = await app.state.db.user_by_id(session[0])
-        return user if user is not None and user.session_epoch == session[1] else None  # a bumped epoch revokes it
+        uid, epoch, sid = session
+        if sid is None:  # a cookie from before the device list: valid until it expires or the epoch moves
+            user = await app.state.db.user_by_id(uid)
+        else:
+            found = await app.state.db.session_user(sid, uid)
+            if found is None:
+                return None  # signed out from the device list (or by signing out everywhere)
+            user, row = found
+        if user is None or user.session_epoch != epoch:
+            return None  # a bumped epoch revokes it
+        if sid is not None:
+            request.state.session_id = sid
+            await app.state.db.touch_session(row, auth.coarse_network(client_ip(request)))
+        return user
     app.state.current_user = current_user
 
     async def require_user(request: Request):
@@ -157,7 +176,7 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
         if not await app.state.db.reset_password(user.id, user.password_hash, auth.hash_password(body.password)):
             raise HTTPException(400, "This link is invalid or has expired")  # lost a race with another use of the same link
         # Every earlier session ended (epoch bump); sign this browser in fresh.
-        set_cookie(response, await app.state.db.user_by_id(user.id))
+        await set_cookie(response, request, await app.state.db.user_by_id(user.id))
         return {"ok": True}
 
     @app.post("/api/v1/auth/register", status_code=201)
@@ -173,7 +192,7 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
             user = await app.state.db.add_user(email=email, password_hash=auth.hash_password(body.password))
         except IntegrityError:
             raise HTTPException(409, "An account with this email already exists") from None
-        set_cookie(response, user)
+        await set_cookie(response, request, user)
         queue_verification(background, user)
         return view(user)
 
@@ -192,11 +211,18 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
         user = await app.state.db.user_by_email(email)
         if not auth.verify_password(user.password_hash if user else None, body.password) or user is None:
             raise HTTPException(401, "Incorrect email or password")  # same message for unknown email
-        set_cookie(response, user)
+        await set_cookie(response, request, user)
         return view(user)
 
     @app.post("/api/v1/auth/logout", status_code=204)
-    async def logout(response: Response):
+    async def logout(request: Request, response: Response):
+        session = app.state.sessions.read(request.cookies.get(auth.COOKIE))
+        if session is not None and session[2]:
+            await app.state.db.end_session(session[0], session[2])  # gone from the device list, and a copy stops working
+        elif session is not None and await current_user(request) is not None:
+            # A cookie from before the device list has no row to delete, so the only way to make its copies stop working
+            # is to end every session of the account. It happens once per such browser, during the 30 days after upgrade.
+            await app.state.db.bump_epoch(session[0])
         response.delete_cookie(auth.COOKIE, path="/")
 
     @app.post("/api/v1/auth/logout-all", status_code=204)
@@ -205,6 +231,37 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
         user = await require_user(request)
         await app.state.db.bump_epoch(user.id)
         response.delete_cookie(auth.COOKIE, path="/")
+
+    @app.get("/api/v1/me/sessions")
+    async def list_sessions(request: Request):
+        """The browsers signed in to this account, most recently used first; `current` marks this one."""
+        user = await require_user(request)
+        current = getattr(request.state, "session_id", None)
+        return {"sessions": await app.state.db.list_sessions(user.id, current), "current_listed": current is not None}
+
+    @app.delete("/api/v1/me/sessions/{session_id}", status_code=204)
+    async def end_session(session_id: str, request: Request, response: Response):
+        user = await require_user(request)
+        if not await app.state.db.end_session(user.id, session_id[:64]):
+            raise HTTPException(404, "Session not found")
+        if session_id == getattr(request.state, "session_id", None):
+            response.delete_cookie(auth.COOKIE, path="/")
+
+    @app.post("/api/v1/me/sessions/end-others")
+    async def end_other_sessions(request: Request, response: Response):
+        """Sign out every browser but this one. Cookies older than the device list end too (epoch bump), and this
+        browser gets a fresh cookie with the new epoch so it stays signed in."""
+        user = await require_user(request)
+        current = getattr(request.state, "session_id", None)
+        ended = await app.state.db.end_other_sessions(user.id, current)
+        user = await app.state.db.user_by_id(user.id)
+        if current is None:
+            await set_cookie(response, request, user)  # an old cookie: move this browser onto a listed session
+        else:
+            write_cookie(response, user, current)
+            await app.state.db.touch_session(SimpleNamespace(id=current, last_seen=0, network=""),
+                                             auth.coarse_network(client_ip(request)))  # the re-issued cookie counts as use
+        return {"ended": ended}
 
     @app.get("/api/v1/me")
     async def me(request: Request):
@@ -279,7 +336,7 @@ def add_account_routes(app: FastAPI, settings: Settings, client_ip) -> None:
                 user = await db.add_user(email=profile.email, oauth_provider=provider, oauth_sub=profile.sub,
                                          email_verified=True)
         response = RedirectResponse("/", status_code=303)
-        set_cookie(response, user)
+        await set_cookie(response, request, user)
         return response
 
 

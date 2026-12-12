@@ -145,6 +145,32 @@ class Schedule(Base):
                 "state": self.state, "message": self.message, "job_id": self.job_id, "created": self.created}
 
 
+class UserSession(Base):
+    """One signed-in browser. The session cookie names its row; deleting the row signs that browser out.
+
+    Only what a person needs to recognise their own devices is kept: a browser/OS label made from the User-Agent (not the
+    header itself) and the network the browser was last seen from, cut to a /24 (IPv4) or /48 (IPv6), not the address.
+    """
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: secrets.token_urlsafe(18))
+    user_id: Mapped[str] = mapped_column(String(32), index=True)
+    label: Mapped[str] = mapped_column(String(80), default="")
+    network: Mapped[str] = mapped_column(String(48), default="")
+    created: Mapped[float] = mapped_column(Float, default=time.time)
+    last_seen: Mapped[float] = mapped_column(Float, default=time.time)
+
+    def public(self, current_id: str | None = None) -> dict:
+        return {"id": self.id, "label": self.label, "network": self.network, "created": self.created,
+                "last_seen": self.last_seen, "current": self.id == current_id}
+
+
+# A session's last_seen is written at most this often, so a busy browser does not turn every request into a write.
+SESSION_TOUCH_SECONDS = 300
+SESSIONS_PER_USER = 50
+
+
 class ApiKey(Base):
     __tablename__ = "api_keys"
 
@@ -274,8 +300,10 @@ class Database:
             await s.commit()
 
     async def bump_epoch(self, user_id: str) -> None:
+        """End every session of this user (the epoch check stops the cookies; the rows go from the device list)."""
         async with self.session() as s:
             await s.execute(update(User).where(User.id == user_id).values(session_epoch=User.session_epoch + 1))
+            await s.execute(delete(UserSession).where(UserSession.user_id == user_id))
             await s.commit()
 
     async def mark_email_verified(self, user_id: str, email: str) -> bool:
@@ -293,6 +321,8 @@ class Database:
             cond = [User.id == user_id] + ([User.password_hash == old_hash] if old_hash else [User.password_hash.is_(None)])
             res = await s.execute(update(User).where(*cond).values(
                 password_hash=new_hash, email_verified=True, session_epoch=User.session_epoch + 1))
+            if res.rowcount:
+                await s.execute(delete(UserSession).where(UserSession.user_id == user_id))
             return bool(res.rowcount)
 
     async def take_over_for_oauth(self, user_id: str, provider: str, sub: str) -> None:
@@ -307,15 +337,70 @@ class Database:
                 oauth_provider=provider, oauth_sub=sub, password_hash=None, email_verified=True, session_epoch=User.session_epoch + 1))
             await s.execute(delete(ApiKey).where(ApiKey.user_id == user_id))
             await s.execute(delete(UserCookie).where(UserCookie.user_id == user_id))
+            await s.execute(delete(UserSession).where(UserSession.user_id == user_id))
 
     async def delete_user(self, user_id: str) -> None:
         async with self.session() as s:
             await s.execute(delete(HistoryEntry).where(HistoryEntry.user_id == user_id))
             await s.execute(delete(UserCookie).where(UserCookie.user_id == user_id))
             await s.execute(delete(ApiKey).where(ApiKey.user_id == user_id))
+            await s.execute(delete(UserSession).where(UserSession.user_id == user_id))
             await s.execute(delete(Schedule).where(Schedule.user_id == user_id, Schedule.state == "waiting"))
             await s.execute(delete(User).where(User.id == user_id))
             await s.commit()
+
+    # --- signed-in sessions (one row per browser; see UserSession)
+    async def start_session(self, user_id: str, label: str, network: str, max_age: int, now: float | None = None) -> UserSession:
+        """A new row for a sign-in. Rows unused for longer than the cookie's lifetime are dropped (no cookie for them can still
+        be valid: a cookie is only ever re-issued during a request, which also marks the row as seen), and so are the least
+        recently used beyond SESSIONS_PER_USER, so the table cannot grow without bound however often someone signs in."""
+        now = now or time.time()
+        async with self.session() as s, s.begin():
+            await s.execute(delete(UserSession).where(UserSession.user_id == user_id, UserSession.last_seen < now - max_age))
+            keep = select(UserSession.id).where(UserSession.user_id == user_id).order_by(
+                UserSession.last_seen.desc()).limit(SESSIONS_PER_USER - 1)
+            await s.execute(delete(UserSession).where(UserSession.user_id == user_id, UserSession.id.not_in(keep)))
+            row = UserSession(user_id=user_id, label=label[:80], network=network[:48], created=now, last_seen=now)
+            s.add(row)
+        return row
+
+    async def session_user(self, session_id: str, user_id: str) -> tuple[User, UserSession] | None:
+        """The user and session row for a cookie, or None if the row is gone (signed out) or belongs to someone else."""
+        async with self.session() as s:
+            q = select(User, UserSession).join(UserSession, UserSession.user_id == User.id).where(
+                UserSession.id == session_id, User.id == user_id)
+            row = (await s.execute(q)).first()
+            return (row[0], row[1]) if row else None
+
+    async def touch_session(self, row: UserSession, network: str, now: float | None = None) -> None:
+        now = now or time.time()
+        network = network[:48] or row.network  # an address we cannot read (a local socket) keeps the one we had
+        if now - row.last_seen < SESSION_TOUCH_SECONDS and row.network == network:
+            return
+        async with self.session() as s:
+            values = {"last_seen": now, **({"network": network} if network else {})}
+            await s.execute(update(UserSession).where(UserSession.id == row.id).values(**values))
+            await s.commit()
+
+    async def list_sessions(self, user_id: str, current_id: str | None = None) -> list[dict]:
+        async with self.session() as s:
+            q = select(UserSession).where(UserSession.user_id == user_id).order_by(UserSession.last_seen.desc())
+            return [r.public(current_id) for r in (await s.execute(q)).scalars()]
+
+    async def end_session(self, user_id: str, session_id: str) -> bool:
+        async with self.session() as s:
+            res = await s.execute(delete(UserSession).where(UserSession.id == session_id, UserSession.user_id == user_id))
+            await s.commit()
+            return bool(res.rowcount)
+
+    async def end_other_sessions(self, user_id: str, keep_id: str | None) -> int:
+        """Sign out every other browser. The epoch is bumped too, so cookies issued before session rows existed (which no
+        row can reach) stop working as well; the caller re-issues the kept browser's cookie with the new epoch."""
+        async with self.session() as s, s.begin():
+            cond = [UserSession.user_id == user_id] + ([UserSession.id != keep_id] if keep_id else [])
+            res = await s.execute(delete(UserSession).where(*cond))
+            await s.execute(update(User).where(User.id == user_id).values(session_epoch=User.session_epoch + 1))
+            return res.rowcount or 0
 
     # --- payments
     async def create_payment(self, **kwargs) -> Payment:
