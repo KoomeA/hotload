@@ -109,3 +109,30 @@ describe('money', () => {
     expect(returnedPaymentId(new URLSearchParams(''))).toBeNull();
   });
 });
+
+import { PLACEHOLDER, renderMarkdown } from './markdown.js';
+
+describe('legal page markdown', () => {
+  it('renders headings, lists, tables, bold and links', () => {
+    const html = renderMarkdown('# Terms\n\nHello **you**.\n\n1. **One.** first\n   continued\n2. Two\n\n| A | B |\n|---|---|\n| x | [site](https://e.com) |');
+    expect(html).toContain('<h2>Terms</h2>');
+    expect(html).toContain('<p>Hello <strong>you</strong>.</p>');
+    expect(html).toContain('<ol><li><strong>One.</strong> first continued</li><li>Two</li></ol>');
+    expect(html).toContain('<th>A</th>');
+    expect(html).toContain('<a href="https://e.com" rel="noopener">site</a>');
+  });
+  it('escapes markup and drops unsafe links', () => {
+    const html = renderMarkdown('<script>alert(1)</script> [x](javascript:alert(1)) [y](//evil.example/) [z](/report/)');
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('href="//evil');
+    expect(html).toContain('<a href="/report/" rel="noopener">z</a>');
+  });
+  it('spots unfinished drafts but not links', () => {
+    expect(PLACEHOLDER.test('Operated by [COMPANY NAME].')).toBe(true);
+    expect(PLACEHOLDER.test('within [24-72 hours]')).toBe(true);
+    expect(PLACEHOLDER.test('use the [Report page](/report/)')).toBe(false);
+    expect(PLACEHOLDER.test('Operated by Example Ltd.')).toBe(false);
+  });
+});

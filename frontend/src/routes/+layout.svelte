@@ -20,5 +20,7 @@
 <Header />
 <main id="main">
   {@render children()}
-  <p class="muted" style="margin-top: 32px; font-size: 0.85rem">{t('footer')} · <a href="/tools/">{t('tools.link')}</a> · <a href="/report/">{t('report.link')}</a></p>
+  <p class="muted" style="margin-top: 32px; font-size: 0.85rem">{t('footer')} · <a href="/tools/">{t('tools.link')}</a> · <a href="/report/">{t('report.link')}</a> ·
+    <a href="/legal/terms/">{t('legal.terms')}</a> · <a href="/legal/privacy/">{t('legal.privacy')}</a> ·
+    <a href="/legal/copyright/">{t('legal.copyright')}</a></p>
 </main>

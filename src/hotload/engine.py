@@ -174,9 +174,9 @@ PRESETS: dict[str, Preset] = {
     p.key: p
     for p in (
         Preset("best_mp4", "Best video (MP4)", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b", merge_format="mp4"),
-        Preset("1080p", "1080p (MP4)", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/bv*[height<=1080]+ba", merge_format="mp4"),
-        Preset("720p", "720p (MP4)", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720]/bv*[height<=720]+ba", merge_format="mp4"),
-        Preset("480p", "480p (MP4)", "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480]/bv*[height<=480]+ba", merge_format="mp4"),
+        Preset("1080p", "1080p (MP4)", "bv*[height<=?1080][ext=mp4]+ba[ext=m4a]/b[height<=?1080]/bv*[height<=?1080]+ba", merge_format="mp4"),
+        Preset("720p", "720p (MP4)", "bv*[height<=?720][ext=mp4]+ba[ext=m4a]/b[height<=?720]/bv*[height<=?720]+ba", merge_format="mp4"),
+        Preset("480p", "480p (MP4)", "bv*[height<=?480][ext=mp4]+ba[ext=m4a]/b[height<=?480]/bv*[height<=?480]+ba", merge_format="mp4"),
         Preset("mp3", "Audio (MP3 192k)", "ba/b", "mp3", "192"),
         Preset("m4a", "Audio (M4A)", "ba[ext=m4a]/ba/b", "m4a", "0"),
         Preset("opus", "Audio (Opus)", "ba/b", "opus", "0"),
