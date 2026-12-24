@@ -54,6 +54,36 @@ policy does not give containers, and Caddy needs a real domain); the egress filt
 address is only shown to be "not refused by policy", not reached); a trim job whose media URL redirects to an internal address
 (needs the full stack); managed PostgreSQL / Redis, S3 and every real third-party service; load testing.
 
+## 2b. Running the whole hardened stack (2026-12-24)
+The app image was built and the full production overlay brought up for the first time: Caddy edge (TLS), the squid egress
+filter, the API, both workers, Redis and PostgreSQL 16, with a free-only hosted configuration (plans enforced, no payment
+provider). A local media server on a public test range (11.0.0.0/24) stood in for a real site, so nothing third-party was
+downloaded. Running it found six problems that no earlier review or test had:
+
+| Found by running | Impact | Status |
+|---|---|---|
+| The image had **no PostgreSQL driver** (`asyncpg` is an optional extra the Dockerfile did not install) | The hosted service (PostgreSQL is required) could not start | Fixed: the image installs `.[postgres]` |
+| `/data` did not exist in the image, so Docker created the **named volume owned by root**; the app runs as uid 10001 | API crashed at startup (`Permission denied`); no database or download could be written, with either compose file | Fixed: `/data` is created and owned by the app user in the image |
+| Containers on the egress-filtered **internal network cannot resolve outside names**, and the address guard resolved every host itself | **Every download failed** ("Host cannot be resolved") behind the egress filter | Fixed: with `HOTLOAD_EGRESS_FILTERED=true`, a name the app cannot resolve is left to the filter, which resolves it and refuses internal ranges. IP literals, names that resolve locally to private addresses and blocked sites are still refused by the app |
+| The 1080p/720p/480p presets required a known height; direct file links report none | "Requested format is not available" for direct links | Fixed: `height<=?N` (unknown heights accepted, known ones still capped) |
+| **No Terms, Privacy or copyright pages** on the site (drafts only in `docs/legal`) | Not publishable as a public service | Fixed: `/legal/terms/`, `/legal/privacy/`, `/legal/copyright/` built from `docs/legal`, linked from the footer and sign-up; the preflight FAILS while any `[placeholder]` remains |
+| A free-only server still showed an Upgrade card and Pro/Premium-only sections | Advertised plans nobody can buy | Fixed: hidden when no payment method is configured |
+
+Also: the image's own `pip` had known advisories (now upgraded in the image; not used at run time) and Vite's dev server had a
+critical advisory (development only, never deployed; upgraded). The application's Python dependencies have no known
+advisories (`pip-audit`), nor do the web app's runtime dependencies (`npm audit`).
+
+**Proven on the running stack:** sign-up and sign-in over HTTPS through the edge; downloads (best, 720p, audio) fetched by a
+worker through the egress filter and served back intact; an audio trim (FFmpeg fetching through the filter); PostgreSQL
+migrations from empty; the preflight (0 failures apart from the unfinished legal drafts); `/metrics` refused without its token;
+a forged `X-Forwarded-For` ignored and anonymous limits applied per real address; video trimming refused on the free plan.
+Refused, as they must be: the cloud metadata address, private and loopback addresses, the database, any port but 80/443, a
+public-looking name that resolves to a private address (refused by the filter after it resolves), a redirect to an internal
+or metadata address, and a direct connection that bypasses the filter.
+
+**Not run:** real sites (this environment intercepts outbound TLS, so the canaries could not be judged); a real domain and
+certificate (Caddy issued a local one); S3; SMTP; a production host's own network.
+
 ## 2. Gates: do not launch publicly until these are true
 Things that **only you / a staging environment can verify**. I could not do them here.
 
@@ -64,8 +94,11 @@ Things that **only you / a staging environment can verify**. I could not do them
 - [ ] Tax treatment (VAT/digital services) decided; business bank account and payout flow in place.
 
 **Infrastructure (staging first)**
-- [ ] **Build the images and bring up the hardened overlay** (the egress proxy alone has been run; the rest has not) (`docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.hardened.yml --profile hosted up`). It has never been run.
-- [ ] **Prove the egress filter works** from inside a worker container (the deny rules are proven by `deploy/egress/check.sh`; what remains is the allow side and the redirect job): `curl -m 5 http://169.254.169.254/` and `curl -m 5 http://10.0.0.1/` must fail; `curl -m 5 https://example.com/` must work. Then submit a trim job whose media URL redirects to an internal address and confirm it fails. Only then set `HOTLOAD_EGRESS_FILTERED=true`.
+- [x] Build the image and bring up the hardened overlay (section 2b; `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.hardened.yml --profile hosted up -d`). Repeat on your host: it has run here, not on your network.
+- [ ] **Re-check the egress filter on your host** (proven here, section 2b). From a worker (the image has no curl):
+  `docker compose ... exec worker python -c "import urllib.request as u; print(u.urlopen('https://example.com', timeout=8).status)"`
+  must print 200; the same with `http://169.254.169.254/` and `http://10.0.0.1/` must fail (HTTP 403 from the filter). Keep
+  `HOTLOAD_EGRESS_FILTERED=true`: behind the filter, downloads need it (section 2b).
 - [ ] Managed PostgreSQL (the suite, migrations and a dump/restore drill pass on PostgreSQL 16), managed Redis, S3/R2 bucket (private), TLS via the edge proxy, and *your* backup system with *its* restore drill (the application side of one has been proven).
 - [ ] Pin the Caddy image (squid is pinned to the tested digest); add memory/disk alerts; put `/data` (or the scratch volume) on a size-limited volume.
 - [x] Migrations are safe to start from several processes at once (advisory lock; tested). Running `alembic upgrade head` once first is still tidy but no longer required.
@@ -97,7 +130,7 @@ HOTLOAD_EGRESS_FILTERED=true                       # only after the filter is pr
 HOTLOAD_COOKIE_KEY=<python -m hotload.admin cookie-key>   # only if you offer saved cookies
 HOTLOAD_SMTP_HOST=smtp.example  HOTLOAD_SMTP_USER=...  HOTLOAD_SMTP_PASSWORD=...  HOTLOAD_MAIL_FROM='Hotload <no-reply@your.domain>'
 ```
-Then: `python -m hotload.preflight` must report **0 failures**, and every warning should be one you have chosen to accept.
+Then: `python -m hotload.preflight` (inside the api container) must report **0 failures**, and every warning should be one you have chosen to accept.
 
 ## 4. Operating it
 - Alerts: load `deploy/monitoring/alerts.yml` into Prometheus and scrape `/metrics` with `HOTLOAD_METRICS_TOKEN` (example in `deploy/monitoring/prometheus.yml`). Paging alerts: API or database down, 5xx rate, priority queue backlog, workers not working, a disputed payment, an open CSAM report, disk filling. The rules are unit-tested, but they have not run against a live deployment. A few alerts stay log-based (`payment amount mismatch`, `dispute RESOLVED`): see `deploy/monitoring/README.md`.

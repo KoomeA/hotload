@@ -17,7 +17,7 @@ def test_validate_lang_blocks_selector_injection():
 def test_format_for_prefers_language_then_falls_back():
     assert engine.format_for(engine.PRESETS["mp3"], None) == "ba/b"
     f = engine.format_for(engine.PRESETS["720p"], "es")
-    assert f.startswith("bv*[height<=720][ext=mp4]+ba[ext=m4a][language^=es]/")
+    assert f.startswith("bv*[height<=?720][ext=mp4]+ba[ext=m4a][language^=es]/")
     assert f.endswith("/" + engine.PRESETS["720p"].format)  # always falls back to the normal selection
 
 
@@ -95,3 +95,17 @@ def test_sponsorblock_rules(tmp_path):
         engine.build_download_opts(s, tmp_path, engine.PRESETS["720p"], sponsorblock="nope")
     only = engine.build_download_opts(s, tmp_path, engine.PRESETS["subtitles"], subtitle_langs=["en"], sponsorblock="remove")
     assert "postprocessors" not in only or all(p["key"] != "SponsorBlock" for p in only["postprocessors"])
+
+
+def test_resolution_presets_cap_known_heights_and_accept_unknown_ones():
+    """A direct file link usually reports no height: "720p" must still download it, not fail with "format not available"."""
+    import yt_dlp
+
+    def pick(formats):
+        sel = yt_dlp.YoutubeDL({"quiet": True}).build_format_selector(engine.PRESETS["720p"].format)
+        return [f["format_id"] for f in sel({"formats": formats, "has_merged_format": False, "incomplete_formats": False})]
+
+    fmt = {"ext": "mp4", "vcodec": "h264", "acodec": "aac", "url": "https://media.example/v.mp4"}
+    assert pick([{**fmt, "format_id": "1080", "height": 1080}, {**fmt, "format_id": "720", "height": 720}]) == ["720"]
+    assert pick([{**fmt, "format_id": "direct"}]) == ["direct"]
+    assert pick([{**fmt, "format_id": "1080", "height": 1080}]) == []  # a known larger height is still not taken

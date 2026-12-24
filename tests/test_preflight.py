@@ -1,4 +1,6 @@
 import json
+import tempfile
+from pathlib import Path
 
 from hotload import preflight
 from hotload.config import Settings
@@ -11,7 +13,18 @@ def levels(findings, topic):
     return {f.level for f in findings if f.topic == topic}
 
 
-GOOD_HOSTED = dict(quotas_enabled=True, secret_key="x" * 40, public_url="https://hotload.example",
+def web_build(**pages) -> Path:
+    """A built web app whose legal pages hold the given text (default: finished pages)."""
+    web = Path(tempfile.mkdtemp())
+    (web / "legal").mkdir()
+    for name in ("terms", "privacy", "copyright"):
+        text = pages.get(name, f"# {name}\n\nOperated by Example Ltd, 1 Example Street. See the [Report page](/report/).")
+        if text is not None:
+            (web / "legal" / f"{name}.md").write_text(text)
+    return web
+
+
+GOOD_HOSTED = dict(web_dir=web_build(), quotas_enabled=True, secret_key="x" * 40, public_url="https://hotload.example",
                    database_url="postgresql+asyncpg://u:p@db/hotload", redis_url="redis://redis:6379/0",
                    storage_backend="s3", s3_bucket="b", trust_proxy_headers=True, egress_filtered=True, metrics_token="m" * 20,
                    btcpay_url="https://btcpay.example", btcpay_store_id="s", btcpay_api_key="k", btcpay_webhook_secret="w")
@@ -101,3 +114,24 @@ def test_scheduling_checks():
     assert WARN in levels(greedy, "scheduling")                      # could take every worker slot
     off = check(Settings(**GOOD_HOSTED, **MAIL, max_scheduled_running=6, scheduled_enabled=False), HAVE_ALL)
     assert "scheduling" not in {f.topic for f in off}
+
+
+def test_legal_pages_must_be_published_and_finished_when_hosted():
+    ok = check(Settings(**GOOD_HOSTED), HAVE_ALL)
+    assert levels(ok, "legal") == {OK}
+    draft = check(Settings(**{**GOOD_HOSTED, "web_dir": web_build(terms="Operated by [COMPANY NAME].",
+                                                                  copyright="We reply within [24-72 hours].")}), HAVE_ALL)
+    failed = [f.message for f in draft if f.topic == "legal" and f.level == FAIL]
+    assert len(failed) == 2 and any("/legal/terms/" in m for m in failed) and any("/legal/copyright/" in m for m in failed)
+    missing = check(Settings(**{**GOOD_HOSTED, "web_dir": web_build(privacy=None)}), HAVE_ALL)
+    assert any("/legal/privacy/ is not published" in f.message for f in missing if f.level == FAIL)
+    no_build = check(Settings(**{**GOOD_HOSTED, "web_dir": None}), HAVE_ALL)
+    assert FAIL in levels(no_build, "legal")
+    self_hosted = check(Settings(**{**GOOD_HOSTED, "quotas_enabled": False, "web_dir": None}), HAVE_ALL)
+    assert levels(self_hosted, "legal") == set()  # a private instance needs no public legal pages
+
+
+def test_the_shipped_drafts_are_not_publishable_as_they_are():
+    drafts = Path(__file__).resolve().parents[1] / "docs" / "legal"
+    for name in ("TERMS.md", "PRIVACY.md", "DMCA.md"):
+        assert preflight.PLACEHOLDER.search((drafts / name).read_text()), name

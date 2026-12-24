@@ -1,9 +1,10 @@
-# Production overlay. What has and has not been run: the egress proxy (egress/squid.conf) was run for real and its deny rules are
-# checked by egress/check.sh (that run found two bugs, both fixed). The whole stack was NOT brought up (the app image could not be
-# built where this was developed, and Caddy needs a real domain): test it on a staging host before relying on it. Use with:
+# Production overlay. The whole stack (edge, egress filter, api, workers, redis, with PostgreSQL) has been built and run, with
+# downloads through the filter and its deny rules exercised from a worker (docs/LAUNCH.md section 2b); egress/check.sh checks the
+# deny rules on their own. It has not run on a real domain or your network: re-check the filter on your host. Use with:
 #   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.hardened.yml --profile hosted up -d
-# Set HOTLOAD_DOMAIN, and in .env: HOTLOAD_PUBLIC_URL=https://<domain>, HOTLOAD_EGRESS_FILTERED=true (only after the
-# egress filter below is confirmed to work; it unlocks trimming and live recording on the hosted service).
+# Set HOTLOAD_DOMAIN, and in .env: HOTLOAD_PUBLIC_URL=https://<domain>, HOTLOAD_EGRESS_FILTERED=true. Behind this filter that
+# setting is REQUIRED: the app's network has no outside DNS, so it hands name resolution (and the private-range check) to the
+# filter. It also unlocks trimming and live recording on the hosted service.
 #
 # What it does
 #   * edge (Caddy): the only service with a published port; terminates TLS and sets X-Forwarded-For to the real client

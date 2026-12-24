@@ -12,15 +12,19 @@ configuration only; they never connect to Redis, the database, payment providers
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from . import notify
 from .config import Settings, get_settings
 
 FAIL, WARN, OK, INFO = "FAIL", "WARN", "OK", "INFO"
+# A [bracketed placeholder] left from the legal drafts ("[COMPANY NAME]", "[24-72 hours]"); a markdown [link](url) is not one.
+PLACEHOLDER = re.compile(r"\[[^\]\n]+\](?!\()")
 
 
 @dataclass
@@ -155,6 +159,19 @@ def check(s: Settings, which: Callable[[str], str | None] = shutil.which) -> lis
         add(INFO, "bot", "Discord bot is on: set the Interactions Endpoint URL to <PUBLIC_URL>/api/v1/bots/discord and run `python -m hotload.admin discord-commands`.")
     if s.github_client_id or s.google_client_id:
         add(INFO, "oauth", "OAuth is on: register callbacks at <PUBLIC_URL>/api/v1/auth/oauth/<provider>/callback and test live.")
+
+    # --- the legal pages visitors see (built from docs/legal into the web app)
+    if hosted:
+        legal = (s.web_dir or Path("/nonexistent")) / "legal"
+        for name in ("terms", "privacy", "copyright"):
+            page = legal / f"{name}.md"
+            if not page.is_file():
+                add(FAIL, "legal", f"/legal/{name}/ is not published ({page} missing): build the web app with docs/legal in place.")
+            elif PLACEHOLDER.search(page.read_text(encoding="utf-8", errors="replace")):
+                add(FAIL, "legal", f"/legal/{name}/ still has [placeholders] from the draft: fill them in docs/legal and rebuild "
+                    "(and have a lawyer review it, docs/legal/README.md).")
+            else:
+                add(OK, "legal", f"/legal/{name}/ is published.")
 
     # --- known gaps that are not configuration (so the checklist is honest)
     if hosted and s.registration_open and not s.require_verified_email:

@@ -13,3 +13,6 @@ frontend/.svelte-kit/
 
 # extension build output
 dist/
+
+# copied from docs/legal at build time (frontend/scripts/copy-legal.mjs)
+frontend/static/legal/

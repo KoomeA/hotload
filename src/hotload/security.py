@@ -69,6 +69,12 @@ def validate_url(url: str, settings: Settings, resolve=None, enforce_allowlist: 
         try:
             infos = resolve(host, parts.port or (443 if parts.scheme == "https" else 80))
         except socket.gaierror as exc:
+            if settings.egress_filtered:
+                # Behind the egress filter (deploy/docker-compose.hardened.yml) the app sits on a network with no outside DNS:
+                # only the filtering proxy can resolve names, and it refuses private, loopback, link-local and other internal
+                # ranges after resolving. The decision is the proxy's here; IP literals and names that DO resolve locally are
+                # still checked below.
+                return parts.geturl()
             raise UnsafeURL("Host cannot be resolved") from exc
         ips = [info[4][0] for info in infos]
     if not ips or not all(_is_public_ip(ip) for ip in ips):

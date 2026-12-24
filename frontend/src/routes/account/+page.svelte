@@ -19,6 +19,10 @@
   let history = $state([]);
   let me = $state(null);
   let deletePassword = $state('');
+  // Whether any plan can be bought here. A free-only server (no payment provider) hides the upgrade card and the paid-only
+  // sections instead of advertising plans nobody can buy.
+  let canBuy = $state(false);
+  const hasPaidPlan = $derived(me && me.tier !== 'free');
 
   const oauthErrors = { oauth: 'oauth.error', unverified_email: 'oauth.unverified_email', closed: 'oauth.closed' };
 
@@ -29,6 +33,7 @@
       history_replace();
     }
     api('/api/v1/auth/providers').then((p) => (providers = p)).catch(() => {});
+    api('/api/v1/billing/plans').then((c) => (canBuy = c.plans.length > 0)).catch(() => {});
     await load();
   });
 
@@ -127,6 +132,9 @@
           {#if tab === 'up'}<p id="pw-hint" class="muted" style="margin: 4px 0 0">{t('password.hint')}</p>{/if}
         </div>
       </div>
+      {#if tab === 'up'}
+        <p class="muted small">{t('legal.agree')} <a href="/legal/terms/">{t('legal.terms')}</a> · <a href="/legal/privacy/">{t('legal.privacy')}</a></p>
+      {/if}
       <div class="row"><button type="submit" disabled={busy}>{tab === 'in' ? t('sign_in') : t('sign_up')}</button></div>
       {#if tab === 'in' && providers.email}<p><a href="/account/reset/">{t('auth.forgot')}</a></p>{/if}
     </form>
@@ -160,11 +168,11 @@
     <div class="row"><button class="secondary" onclick={signOut}>{t('sign_out')}</button></div>
   </section>
 
-  <PlansSection {me} onchange={load} />
+  {#if canBuy || hasPaidPlan}<PlansSection {me} onchange={load} />{/if}
 
-  {#if me}<KeysSection {me} />{/if}
+  {#if me && (canBuy || !me.limits.enforced || me.tier === 'pro')}<KeysSection {me} />{/if}
 
-  {#if me}<RecordingsSection {me} />{/if}
+  {#if me && (canBuy || me.limits.scheduled > 0)}<RecordingsSection {me} />{/if}
 
   <CookiesSection />
 
