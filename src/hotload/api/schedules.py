@@ -7,7 +7,7 @@ from datetime import datetime
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .. import engine, metrics, ratelimit
+from .. import engine, metrics, ratelimit, tiers
 from ..config import Settings
 from ..logging_setup import log
 
@@ -47,7 +47,7 @@ def add_schedule_routes(app: FastAPI, settings: Settings) -> None:
         adult = app.state.precheck_live(url, body.preset, body.minutes, body.age_confirmed, tier)
         cap = tier.scheduled_max if settings.quotas_enabled else settings.max_scheduled_per_user
         if cap <= 0:
-            raise HTTPException(403, "Scheduling recordings needs a Premium or Pro plan")
+            raise HTTPException(403, tiers.plan_refusal("Scheduling recordings", "Premium or Pro", bool(app.state.billing.providers)))
         if not await ratelimit.allow(app.state.redis, f"sched:{user.id}", 20, 3600):
             raise HTTPException(429, "Too many scheduling requests, try again later")
 

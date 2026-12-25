@@ -25,7 +25,7 @@ def add_cookie_routes(app: FastAPI, settings: Settings, client_ip) -> None:
         if not vault.enabled:
             raise HTTPException(503, "Saved cookies are not enabled on this server")
         if settings.quotas_enabled and tiers.effective_name(user) == "free":
-            raise HTTPException(403, "Saved cookies need a Premium or Pro plan")
+            raise HTTPException(403, tiers.plan_refusal("Using saved cookies", "Premium or Pro", bool(app.state.billing.providers)))
         return user
 
     @app.get("/api/v1/me/cookies")

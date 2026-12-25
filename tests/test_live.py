@@ -118,7 +118,9 @@ def test_self_host_cap_and_validation(make):
 
 
 def test_recording_is_a_paid_feature_with_plan_caps_when_enforced(make):
-    c = make(quotas_enabled=True, egress_filtered=True)
+    # A payment method is configured, so the refusal can point at the plans (free-only wording: test_accounts.py).
+    c = make(quotas_enabled=True, egress_filtered=True, btcpay_url="https://btcpay.example", btcpay_store_id="s",
+             btcpay_api_key="k", btcpay_webhook_secret="w")
     assert job(c).status_code == 403  # anonymous
     c.post("/api/v1/auth/register", json={"email": "r@example.com", "password": "correct horse battery"})
     uid = c.get("/api/v1/me").json()["id"]

@@ -1,4 +1,5 @@
 <script>
+  import { loadShop, shop } from '#lib/plans.svelte.js';
   import { onMount } from 'svelte';
   import CookiesSection from '#lib/components/CookiesSection.svelte';
   import KeysSection from '#lib/components/KeysSection.svelte';
@@ -21,7 +22,7 @@
   let deletePassword = $state('');
   // Whether any plan can be bought here. A free-only server (no payment provider) hides the upgrade card and the paid-only
   // sections instead of advertising plans nobody can buy.
-  let canBuy = $state(false);
+  const canBuy = $derived(shop.canBuy);
   const hasPaidPlan = $derived(me && me.tier !== 'free');
 
   const oauthErrors = { oauth: 'oauth.error', unverified_email: 'oauth.unverified_email', closed: 'oauth.closed' };
@@ -33,7 +34,7 @@
       history_replace();
     }
     api('/api/v1/auth/providers').then((p) => (providers = p)).catch(() => {});
-    api('/api/v1/billing/plans').then((c) => (canBuy = c.plans.length > 0)).catch(() => {});
+    loadShop();
     await load();
   });
 
