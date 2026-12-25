@@ -159,6 +159,11 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
             await app.state.redis.aclose()
 
     app = FastAPI(title="Hotload", version="0.1.0", lifespan=lifespan)
+
+    def can_buy() -> bool:
+        """Whether any plan can be bought here (a payment method is configured); refusal messages name plans only then."""
+        billing = getattr(app.state, "billing", None)
+        return bool(billing and billing.providers)
     app.add_middleware(SessionMiddleware, secret_key=secret, session_cookie="hl_oauth", same_site="lax",
                        https_only=settings.secure_cookies, max_age=600)
 
@@ -363,7 +368,7 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
         if not app.state.vault.enabled:
             raise HTTPException(503, "Saved cookies are not enabled on this server")
         if settings.quotas_enabled and tiers.effective_name(user) == "free":
-            raise HTTPException(403, "Saved cookies need a Premium or Pro plan")
+            raise HTTPException(403, tiers.plan_refusal("Using saved cookies", "Premium or Pro", can_buy()))
         if await app.state.vault.match(user.id, url) is None:
             raise HTTPException(400, "You have no saved cookies for this site")
 
@@ -383,19 +388,19 @@ def create_app(settings: Settings | None = None, redis: Redis | None = None, enq
         if preset.subs_only and not o.subtitle_langs:
             raise HTTPException(400, "Choose at least one subtitle language")
         if settings.quotas_enabled and o.audio_lang and tier.audio_tracks <= 1:
-            raise HTTPException(403, "Choosing an audio language needs a Premium plan")
+            raise HTTPException(403, tiers.plan_refusal("Choosing an audio language", "Premium", can_buy()))
         if o.live_minutes:
             if preset.subs_only:
                 raise HTTPException(400, "Live recording cannot be combined with subtitles-only")
             cap = tier.live_minutes if settings.quotas_enabled else settings.max_live_minutes
             if cap <= 0:
-                raise HTTPException(403, "Recording live streams needs a Premium or Pro plan")
+                raise HTTPException(403, tiers.plan_refusal("Recording live streams", "Premium or Pro", can_buy()))
             if o.live_minutes > cap:
                 raise HTTPException(400, f"Your plan allows recordings up to {cap} minutes")
         if settings.quotas_enabled:
             if (o.start is not None or o.end is not None) and not preset.audio_codec and not preset.subs_only \
                     and not tier.trim_video:
-                raise HTTPException(403, "Trimming video needs a Premium plan (audio trimming is free)")
+                raise HTTPException(403, tiers.plan_refusal("Trimming video", "Premium", can_buy(), "audio trimming is free"))
         if (o.start is not None or o.end is not None or o.live_minutes) and settings.quotas_enabled and not settings.egress_filtered:
             # FFmpeg does its own networking, which only the network-layer egress filter can constrain (docs/LAUNCH.md).
             raise HTTPException(503, "Trimming and live recording are temporarily unavailable")

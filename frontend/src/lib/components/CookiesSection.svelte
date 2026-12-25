@@ -1,4 +1,5 @@
 <script>
+  import { loadShop, shop } from '#lib/plans.svelte.js';
   import { onMount } from 'svelte';
   import { ApiError, api } from '#lib/api.js';
   import { t } from '#lib/i18n.svelte.js';
@@ -12,7 +13,10 @@
   let error = $state('');
   let notice = $state('');
 
-  onMount(load);
+  onMount(() => {
+    loadShop();
+    load();
+  });
 
   async function load() {
     try {
@@ -49,7 +53,7 @@
   {#if status === 'off'}
     <p>{t('cookies.off')}</p>
   {:else if status === 'plan'}
-    <p>{t('cookies.plan')}</p>
+    <p>{shop.canBuy ? t('cookies.plan') : t('cookies.off')}</p>
   {:else if status === 'ready'}
     <p class="err" role="alert">{error}</p>
     <p class="ok" role="status">{notice}</p>

@@ -39,6 +39,14 @@ TIERS: dict[str, Tier] = {
 }
 
 
+def plan_refusal(feature: str, plans: str, can_buy: bool, note: str = "") -> str:
+    """The 403 message for a feature the user's plan lacks. Where plans can be bought it names them ("Trimming video needs a
+    Premium plan"); on a server with no payment method (a free-only service) it says the feature is unavailable here, rather
+    than pointing at plans nobody can buy."""
+    text = f"{feature} needs a {plans} plan" if can_buy else f"{feature} is not available on this server"
+    return f"{text} ({note})" if note else text
+
+
 def effective_name(user, now: float | None = None) -> str:
     """The plan a user is on right now: a paid plan whose period ended counts as free."""
     if user is None:

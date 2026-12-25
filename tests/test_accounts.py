@@ -242,3 +242,25 @@ def test_oauth_failure_and_closed_registration(make_client, monkeypatch):
     assert "error=oauth" in c.get("/api/v1/auth/oauth/github/callback", follow_redirects=False).headers["location"]
     _profile(monkeypatch, sub="1", email="x@example.com", email_verified=True)
     assert "error=closed" in c.get("/api/v1/auth/oauth/github/callback", follow_redirects=False).headers["location"]
+
+
+def test_plan_refusals_name_plans_only_where_they_can_be_bought(make_client):
+    """A free-only server (no payment method) must not tell people to buy a plan it cannot sell."""
+    video = {"url": "https://example.com/a", "preset": "720p", "start": 1, "end": 5}
+    free_only = make_client(quotas_enabled=True, egress_filtered=True)
+    detail = free_only.post("/api/v1/jobs", json=video).json()["detail"]
+    assert detail == "Trimming video is not available on this server (audio trimming is free)"
+    assert "Premium" not in free_only.post("/api/v1/jobs", json={**video, "audio_lang": "es"}).json()["detail"]
+
+    paid = make_client(quotas_enabled=True, egress_filtered=True, btcpay_url="https://btcpay.example", btcpay_store_id="s",
+                       btcpay_api_key="k", btcpay_webhook_secret="w")
+    assert paid.post("/api/v1/jobs", json=video).json()["detail"] == "Trimming video needs a Premium plan (audio trimming is free)"
+
+
+def test_plan_refusal_wording():
+    from hotload.tiers import plan_refusal
+
+    assert plan_refusal("Using saved cookies", "Premium or Pro", True) == "Using saved cookies needs a Premium or Pro plan"
+    assert plan_refusal("Using saved cookies", "Premium or Pro", False) == "Using saved cookies is not available on this server"
+    assert plan_refusal("Trimming video", "Premium", False, "audio trimming is free") == \
+        "Trimming video is not available on this server (audio trimming is free)"

@@ -1,4 +1,5 @@
 <script>
+  import { loadShop, shop } from '#lib/plans.svelte.js';
   import { onDestroy, onMount } from 'svelte';
   import JobStatus from '#lib/components/JobStatus.svelte';
   import TrimScrubber from '#lib/components/TrimScrubber.svelte';
@@ -64,6 +65,7 @@
   const working = $derived(!!job && (job.state === 'queued' || job.state === 'running'));
 
   onMount(async () => {
+    loadShop();
     const shared = sharedUrl(new URLSearchParams(location.search));
     if (shared) {
       input = shared;
@@ -344,7 +346,7 @@
                 </div>
               </div>
             {/if}
-            <p class="muted" style="margin-top: 8px">{t('live.note')}</p>
+            <p class="muted" style="margin-top: 8px">{t('live.note')}{#if shop.canBuy} {t('live.plans')}{/if}</p>
           {/if}
         </fieldset>
       {/if}
